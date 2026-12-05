@@ -13,8 +13,11 @@ import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager
+from functools import cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.util import find_spec
 from pathlib import Path
+from threading import Lock
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
@@ -26,9 +29,14 @@ VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
 LANGUAGE = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,34}")
 STAMP = re.compile(r"(?:(\d{1,}):)?(\d{2}):(\d{2})[.,](\d{3})")
-EMBED_MODEL = "text-embedding-3-small"
+EMBED_MODEL = "Qwen/Qwen3-VL-Embedding-2B"
+EMBED_REVISION = "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda"
+EMBED_CACHE_KEY = f"{EMBED_MODEL}@{EMBED_REVISION}"
+EMBED_BATCH_SIZE = 16
+EMBED_LOCK = Lock()
+KEYWORD_ONLY = False
 DEFAULT_ANSWER_MODEL = "gpt-6.1-terra"
-ANSWER_MODEL = os.environ.get("OPENAI_MODEL", DEFAULT_ANSWER_MODEL)
+ANSWER_MODEL = os.environ.get("OPENAI_MODEL", "").strip() or DEFAULT_ANSWER_MODEL
 STOP_WORDS = set("vad hur var när vem vilka vilken vilket varför om och en ett för som att är kan jag du de det den till på av sig med what when where how who why the is are a an and in of to for about does do can on".split())
 
 
@@ -70,6 +78,11 @@ def initialize():
                 FOREIGN KEY (channel_id, video_id) REFERENCES videos(channel_id, video_id)
             );
             CREATE INDEX IF NOT EXISTS chunks_by_video ON chunks(channel_id, video_id);
+            CREATE TABLE IF NOT EXISTS chunk_embeddings (
+                chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
+                model TEXT NOT NULL, embedding BLOB NOT NULL,
+                PRIMARY KEY (chunk_id, model)
+            );
             CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
                 text, content='chunks', content_rowid='id', tokenize='unicode61'
             );
@@ -81,6 +94,13 @@ def initialize():
                 VALUES ('delete', old.id, old.text);
             END;
         """)
+        # Remove demo rows from databases created before the demo was retired.
+        db.execute("""
+            DELETE FROM chunks WHERE (channel_id, video_id) IN (
+                SELECT channel_id, video_id FROM videos WHERE demo=1
+            )
+        """)
+        db.execute("DELETE FROM videos WHERE demo=1")
 
 
 def youtube_url(value, *, channel=False):
@@ -220,13 +240,15 @@ def chunk_cues(cues):
     return chunks
 
 
-def save_video(channel_id, video_id, channel, title, cues, *, demo=False, replace=False):
+def save_video(channel_id, video_id, channel, title, cues, *, replace=False):
     chunks = chunk_cues(cues)
     if not chunks:
         raise UserError("Undertexten innehåller inga läsbara tidsstämplade repliker.")
     with database() as db:
-        inserted = db.execute("INSERT OR IGNORE INTO videos VALUES (?, ?, ?, ?, ?)",
-                             (channel_id, video_id, channel, title, int(demo))).rowcount
+        inserted = db.execute("""
+            INSERT OR IGNORE INTO videos(channel_id, video_id, channel, title, demo)
+            VALUES (?, ?, ?, ?, 0)
+        """, (channel_id, video_id, channel, title)).rowcount
         if not inserted and not replace:
             return {"status": "exists"}
         if not inserted:
@@ -314,24 +336,11 @@ def manual_import(data):
     return {**result, "channel_id": channel_id}
 
 
-def seed_demo(_):
-    save_video("demo", "demochan001", "Exempelkanal · Stadsodling", "Odla tomater på balkongen", [
-        (14, "Välj en kruka som rymmer minst tio liter jord till en kompakt balkongtomat."),
-        (24, "Kontrollera att det finns dräneringshål. Vattna när de översta centimetrarna jord har torkat."),
-        (82, "Här står tomaterna på en söderbalkong med sex timmar direkt sol. Jag binder upp plantorna med snöre."),
-    ], demo=True)
-    save_video("demo", "demochan002", "Exempelkanal · Stadsodling", "Så basilika inomhus", [
-        (8, "Så basilika ytligt i fuktig såjord. Ställ krukan ljust och varmt när fröna gror."),
-        (66, "Nyp av toppen precis ovanför ett bladpar för att få basilikan att förgrena sig."),
-    ], demo=True)
-    return {"status": "added"}
-
-
 def channels():
     with database() as db:
         return [dict(row) for row in db.execute("""
             SELECT channel_id AS id, MAX(channel) AS name, COUNT(*) AS videos
-            FROM videos GROUP BY channel_id ORDER BY demo, name
+            FROM videos GROUP BY channel_id ORDER BY name
         """)]
 
 
@@ -349,27 +358,79 @@ def openai(path, payload):
         raise UserError("Det gick inte att nå OpenAI API. Försök igen senare.") from exc
 
 
-def embeddings(texts):
-    response = openai("embeddings", {"model": EMBED_MODEL, "input": texts})
-    return [item["embedding"] for item in sorted(response["data"], key=lambda item: item["index"])]
+@cache
+def semantic_search_available():
+    if KEYWORD_ONLY or find_spec("sentence_transformers") is None:
+        return False
+    try:
+        import torch
+
+        return torch.cuda.is_available()
+    except (ImportError, OSError, RuntimeError) as exc:
+        print(f"CUDA: {exc}", file=sys.stderr, flush=True)
+        return False
+
+
+@cache
+def embedding_model():
+    import torch
+
+    if not torch.cuda.is_available():
+        raise UserError("Qwen behöver en fungerande NVIDIA-drivrutin med CUDA. "
+                        "Starta med --keyword-only om du vill söka på ord.")
+    from sentence_transformers import SentenceTransformer
+
+    dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+    print(f"Laddar Qwen för lokal sökning på {torch.cuda.get_device_name()} …", flush=True)
+    return SentenceTransformer(
+        EMBED_MODEL, revision=EMBED_REVISION, device="cuda", token=False,
+        model_kwargs={"dtype": dtype, "attn_implementation": "sdpa"},
+    )
+
+
+def embeddings(texts, *, query=False):
+    # Dict inputs keep links in captions as literal text in this multimodal model.
+    inputs = [{"text": text} for text in texts]
+    options = {"normalize_embeddings": True, "batch_size": EMBED_BATCH_SIZE, "show_progress_bar": False}
+    try:
+        model = embedding_model()
+        if query:
+            return model.encode_query(inputs, **options, prompt=(
+                "Given a question, retrieve YouTube subtitle passages that answer the question."
+            ))
+        return model.encode_document(inputs, **options)
+    except (ImportError, OSError, RuntimeError, ValueError) as exc:
+        print(f"Qwen: {exc}", file=sys.stderr, flush=True)
+        raise UserError("Den lokala sökmodellen Qwen kunde inte köras. Se felmeddelandet i terminalen.") from exc
 
 
 def vector_scores(scope, question):
-    with database() as db:
-        missing = db.execute("SELECT id, text FROM chunks WHERE channel_id=? AND embedding IS NULL",
-                             (scope,)).fetchall()
-    for start in range(0, len(missing), 64):
-        batch = missing[start:start + 64]
-        vectors = embeddings([row["text"] for row in batch])
+    with EMBED_LOCK:
         with database() as db:
-            db.executemany("UPDATE chunks SET embedding=? WHERE id=?",
-                           [(struct.pack(f"<{len(vector)}f", *vector), row["id"])
-                            for row, vector in zip(batch, vectors, strict=True)])
-    query, = embeddings([question])
+            missing = db.execute("""
+                SELECT c.id, c.text FROM chunks c LEFT JOIN chunk_embeddings e
+                    ON e.chunk_id=c.id AND e.model=?
+                WHERE c.channel_id=? AND e.chunk_id IS NULL ORDER BY c.id
+            """, (EMBED_CACHE_KEY, scope)).fetchall()
+        for start in range(0, len(missing), EMBED_BATCH_SIZE):
+            batch = missing[start:start + EMBED_BATCH_SIZE]
+            vectors = embeddings([row["text"] for row in batch])
+            with database() as db:
+                # A manual reimport can replace chunks while Qwen encodes the batch.
+                db.executemany("""
+                    INSERT OR IGNORE INTO chunk_embeddings(chunk_id, model, embedding)
+                    SELECT id, ?, ? FROM chunks WHERE id=?
+                """, [(EMBED_CACHE_KEY, struct.pack(f"<{len(vector)}f", *vector), row["id"])
+                      for row, vector in zip(batch, vectors, strict=True)])
+        with database() as db:
+            rows = db.execute("""
+                SELECT c.id, e.embedding FROM chunks c JOIN chunk_embeddings e ON e.chunk_id=c.id
+                WHERE c.channel_id=? AND e.model=?
+            """, (scope, EMBED_CACHE_KEY)).fetchall()
+        if not rows:
+            return []
+        query, = embeddings([question], query=True)
     fmt = f"<{len(query)}f"
-    with database() as db:
-        rows = db.execute("SELECT id, embedding FROM chunks WHERE channel_id=? AND embedding IS NOT NULL",
-                          (scope,)).fetchall()
     scores = []
     for row in rows:
         vector = struct.unpack(fmt, row["embedding"])
@@ -377,7 +438,7 @@ def vector_scores(scope, question):
     return [row_id for _, row_id in sorted(scores, reverse=True)[:18]]
 
 
-def search_chunks(scope, question, use_ai):
+def search_chunks(scope, question):
     terms = list(dict.fromkeys(term for term in re.findall(r"[^\W_]+", question.casefold())
                               if term not in STOP_WORDS))
     keyword_ids = []
@@ -390,7 +451,7 @@ def search_chunks(scope, question, use_ai):
                 ORDER BY bm25(search_index) LIMIT 18
             """, (query, scope))]
     ranks = {}
-    rankings = [keyword_ids, vector_scores(scope, question)] if use_ai else [keyword_ids]
+    rankings = [keyword_ids, vector_scores(scope, question)] if semantic_search_available() else [keyword_ids]
     for ranking in rankings:
         for index, row_id in enumerate(ranking):
             ranks[row_id] = ranks.get(row_id, 0) + 1 / (25 + index)
@@ -400,13 +461,12 @@ def search_chunks(scope, question, use_ai):
     with database() as db:
         placeholders = ",".join("?" for _ in best)
         rows = {row["id"]: row for row in db.execute(f"""
-            SELECT c.id, c.video_id, c.start, c.text, v.title, v.demo
+            SELECT c.id, c.video_id, c.start, c.text, v.title
             FROM chunks c JOIN videos v USING (channel_id, video_id)
             WHERE c.id IN ({placeholders})
         """, best)}
     return [{**dict(rows[row_id]), "number": index + 1,
-             "url": None if rows[row_id]["demo"] else
-             f"https://www.youtube.com/watch?v={rows[row_id]['video_id']}&t={int(rows[row_id]['start'])}s"}
+             "url": f"https://www.youtube.com/watch?v={rows[row_id]['video_id']}&t={int(rows[row_id]['start'])}s"}
             for index, row_id in enumerate(best) if row_id in rows]
 
 
@@ -415,8 +475,8 @@ def ask(data):
     question = data["question"].strip()
     if not question or len(question) > 1200:
         raise UserError("Skriv en fråga på högst 1 200 tecken.")
-    use_ai = scope != "demo" and bool(os.environ.get("OPENAI_API_KEY"))
-    sources = search_chunks(scope, question, use_ai)
+    use_ai = bool(os.environ.get("OPENAI_API_KEY"))
+    sources = search_chunks(scope, question)
     if not sources:
         return {"sources": [], "answer": "Jag hittade inga relevanta avsnitt i kanalens index."}
     answer = ""
@@ -446,7 +506,7 @@ def ask(data):
 
 
 ROUTES = {"/api/channel": list_channel, "/api/video": import_video,
-          "/api/manual": manual_import, "/api/demo": seed_demo, "/api/ask": ask}
+          "/api/manual": manual_import, "/api/ask": ask}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -477,7 +537,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             self.send((ROOT / "index.html").read_bytes(), content_type="text/html; charset=utf-8")
         elif self.path == "/api/status":
-            self.send({"channels": channels(), "ai": bool(os.environ.get("OPENAI_API_KEY"))})
+            answer_model = ANSWER_MODEL if os.environ.get("OPENAI_API_KEY") else None
+            self.send({"channels": channels(), "semantic": semantic_search_available(),
+                       "ai": bool(answer_model), "answer_model": answer_model})
         else:
             self.send({"error": "Sidan finns inte."}, 404)
 
@@ -515,7 +577,9 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, help=f"Port för webbservern (standard {DEFAULT_PORT}).")
+    parser.add_argument("--keyword-only", action="store_true", help="Sök på ord med SQLite FTS5.")
     options = parser.parse_args()
+    KEYWORD_ONLY = options.keyword_only
     port = DEFAULT_PORT if options.port is None else options.port
     try:
         server = ThreadingHTTPServer(("127.0.0.1", port), Handler)

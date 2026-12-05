@@ -30,7 +30,6 @@ input,select,textarea { width:100%; min-width:0; color:var(--ink); background:#f
 textarea { min-height:5.8rem; resize:vertical; }
 button { border:1px solid transparent; border-radius:.47rem; background:var(--green); color:#fff; font-weight:680; padding:.64rem .88rem; cursor:pointer; }
 button:disabled { opacity:.62; cursor:default; }
-button.secondary { color:var(--green); background:transparent; border-color:#a1ae96; }
 .actions { display:flex; flex-wrap:wrap; gap:.6rem; }
 button:not(:disabled):hover { filter:brightness(.91); }
 :focus-visible { outline:3px solid #618434; outline-offset:3px; }
@@ -65,7 +64,7 @@ a:hover { text-decoration-thickness:2px; }
         <label>Senaste videor<input name="limit" type="number" value="3" required min="1" max="100"></label>
         <label>Undertextspråk<input name="languages" value="sv,en" maxlength="160" required></label>
       </div>
-      <div class="actions"><button>Importera kanal</button><button type="button" class="secondary" id="demo">Prova demo</button></div>
+      <div class="actions"><button>Importera kanal</button></div>
     </form>
     <p id="import-status" class="status" role="status"></p>
     <details id="import-errors" hidden>
@@ -99,6 +98,8 @@ a:hover { text-decoration-thickness:2px; }
 <script>
 const el = (id) => document.getElementById(id);
 let ai = false;
+let answerModel = "";
+let semantic = false;
 let asking = false;
 function status(id, message, error = false) {
   el(id).textContent = message;
@@ -115,17 +116,21 @@ async function api(path, body) {
 }
 function updateAction() {
   const channel = el("channel").value;
-  const canAnswer = ai && channel && channel !== "demo";
-  el("mode").textContent = canAnswer ? "AI-svar och källor" : "Sökning i undertexter";
+  const canAnswer = ai && channel;
+  const answerMode = answerModel ? `Svar med ${answerModel}` : "AI-svar och källor";
+  el("mode").textContent = canAnswer ? answerMode
+    : semantic ? "Lokal sökning med Qwen" : "Sökning i undertexter";
   el("submit-question").textContent = canAnswer ? "Fråga kanalen" : "Sök i kanalen";
   el("submit-question").disabled = asking || !channel;
 }
 async function refresh(preferred = el("channel").value) {
   const state = await api("status");
   ai = state.ai;
+  answerModel = state.answer_model === "gpt-6.1-terra" ? "GPT-6.1 Terra" : state.answer_model;
+  semantic = state.semantic;
   const choices = state.channels.map((channel) =>
     new Option(channel.name + " (" + channel.videos + " videor)", channel.id));
-  el("channel").replaceChildren(...(choices.length ? choices : [new Option("Importera en kanal eller prova demon", "")]));
+  el("channel").replaceChildren(...(choices.length ? choices : [new Option("Importera en kanal", "")]));
   if (state.channels.some((channel) => channel.id === preferred)) el("channel").value = preferred;
   updateAction();
 }
@@ -215,21 +220,6 @@ el("manual").addEventListener("submit", async (event) => {
     button.disabled = false;
   }
 });
-el("demo").addEventListener("click", async () => {
-  el("demo").disabled = true;
-  try {
-    await api("demo", {});
-    await refresh("demo");
-    clearAnswer();
-    status("import-status", "Exempelkanalen innehåller två fiktiva videor.");
-    el("question").value = "Hur många liter jord behöver en balkongtomat?";
-    el("question").focus();
-  } catch (error) {
-    status("import-status", error.message, true);
-  } finally {
-    el("demo").disabled = false;
-  }
-});
 function timestamp(seconds) {
   const whole = Math.floor(seconds);
   const minutes = Math.floor(whole / 60);
@@ -280,8 +270,9 @@ el("ask").addEventListener("submit", async (event) => {
   select.disabled = true;
   el("submit-question").disabled = true;
   el("result").replaceChildren();
-  status("ask-status", ai && data.channel_id !== "demo"
-    ? "Söker i undertexterna och tar fram ett svar …" : "Söker i undertexterna …");
+  status("ask-status", ai
+    ? "Söker i undertexterna och tar fram ett svar …"
+    : semantic ? "Söker lokalt med Qwen …" : "Söker i undertexterna …");
   try {
     const result = await api("ask", data);
     if (select.value === data.channel_id) {
