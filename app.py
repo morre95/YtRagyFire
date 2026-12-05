@@ -124,7 +124,7 @@ def run_ytdlp(args, timeout, *, stage):
         if "No module named yt_dlp" in result.stderr:
             executable = shutil.which("yt-dlp")
             if not executable:
-                raise UserError("Installera yt-dlp med python -m pip install -U yt-dlp.")
+                raise UserError("Starta appen med uv run app.py för att installera yt-dlp.")
             result = subprocess.run([executable] + command + args, capture_output=True,
                                     encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired as exc:

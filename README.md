@@ -4,23 +4,17 @@ En lokal webbapp för att ställa frågor om YouTube-kanaler. Välj en importera
 
 ## Starta
 
-Packa upp projektet och öppna en terminal i mappen `kanalsok`. Du behöver Python 3.10 eller senare med SQLite FTS5, som ingår i vanliga Python-installationer.
+Installera [uv](https://docs.astral.sh/uv/getting-started/installation/) och kör följande i projektmappen. uv hanterar Python 3.11 eller senare och installerar appens Python-beroenden automatiskt. Python behöver stöd för SQLite FTS5, som ingår i vanliga installationer.
 
 ```sh
-python3 app.py
+uv run app.py
 ```
 
-Öppna [Kanalsök](http://127.0.0.1:8765) i webbläsaren. Klicka på **Prova demo** och sedan **Sök i kanalen** för att testa med två fiktiva videor. På Windows kan du använda `py -3` i stället för `python3`.
+Öppna [Kanalsök](http://127.0.0.1:8765) i webbläsaren. Klicka på **Prova demo** och sedan **Sök i kanalen** för att testa med två fiktiva videor.
 
 ## Importera en YouTube-kanal
 
-Installera yt-dlp med samma Python som du använder för appen.
-
-```sh
-python3 -m pip install -U "yt-dlp[default]"
-```
-
-Om din Python-installation kräver en virtuell miljö, kör `python3 -m venv .venv`, sedan `source .venv/bin/activate` (på Windows `.venv\Scripts\Activate.ps1`) innan du installerar och startar appen. Se [yt-dlp:s installationsanvisningar](https://github.com/yt-dlp/yt-dlp#dependencies) om den ber om en JavaScript-motor.
+yt-dlp installeras automatiskt när du startar appen med `uv run app.py`. För att uppdatera yt-dlp, kör `uv lock --upgrade-package yt-dlp` och starta om appen. Om yt-dlp ber om en JavaScript-motor, se [yt-dlp:s guide för JavaScript](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
 
 1. Ange en kanallänk eller ett `@kanalnamn`.
 2. Välj hur många av de senaste videorna från kanalens flik **Videor** du vill gå igenom. Börja gärna med en till tre.
@@ -42,7 +36,7 @@ Sätt miljövariabeln `OPENAI_API_KEY` i terminalen och starta om appen därifr�
 ```sh
 read -rsp 'OpenAI API-nyckel: ' OPENAI_API_KEY
 export OPENAI_API_KEY
-python3 app.py
+uv run app.py
 ```
 
 I PowerShell 7 kan du använda `$env:OPENAI_API_KEY = Read-Host "OpenAI API-nyckel" -MaskInput` före start. Appen använder `text-embedding-3-small` och, som standard, `gpt-6.1-terra` för svaren. Du kan ändra svarsmodellen via `OPENAI_MODEL`. API-anrop debiteras av OpenAI. När du frågar om en riktig kanal skickas din fråga och relevanta utdrag till OpenAI. Vid första AI-frågan om en kanal skickas även kanalens indexerade utdrag för att skapa sökvektorer. Utan nyckel körs textsökningen lokalt.
