@@ -210,16 +210,21 @@ def parse_categories(value):
     return categories
 
 
-def list_channel(data):
-    url = youtube_url(data.get("url"), channel=True)
-    limit = data.get("limit", 20)
-    if limit is not None and (type(limit) is not int or not 1 <= limit <= 100):
-        raise UserError("Välj mellan 1 och 100 videor per import.")
+def import_options(data):
     languages = data.get("languages", "sv,en").split(",")
     languages = list(dict.fromkeys(code.strip() for code in languages if code.strip()))
     if not 1 <= len(languages) <= 5 or not all(LANGUAGE.fullmatch(code) for code in languages):
         raise UserError("Ange 1–5 språkkoder, till exempel sv,en.")
     parse_categories(data.get("categories", ""))
+    return {"languages": languages}
+
+
+def list_channel(data):
+    url = youtube_url(data.get("url"), channel=True)
+    limit = data.get("limit", 20)
+    if limit is not None and (type(limit) is not int or not 1 <= limit <= 100):
+        raise UserError("Välj mellan 1 och 100 videor per import.")
+    settings = import_options(data)
     options = ["--flat-playlist", "--dump-single-json"]
     if limit is None:
         url = url.removesuffix("/videos")
@@ -236,7 +241,7 @@ def list_channel(data):
     if not CHANNEL_ID.fullmatch(channel_id):
         raise UserError("Kunde inte identifiera kanalens ID.")
     channel = playlist.get("channel") or playlist.get("uploader") or playlist.get("title") or channel_id
-    return {"channel_id": channel_id, "channel": channel, "languages": languages,
+    return {"channel_id": channel_id, "channel": channel, **settings,
             "videos": [{"video_id": video_id, "title": video.get("title") or video_id}
                        for video_id, video in videos.items()]}
 
@@ -756,6 +761,7 @@ def ask(data):
 
 ROUTES = {"/api/channel": list_channel, "/api/video": import_video,
           "/api/manual": manual_import, "/api/ask": ask,
+          "/api/import-options": import_options,
           "/api/channel-categories": update_channel_categories,
           "/api/channel-suggestions": suggest_channels, "/api/channel-summary": update_channel_summary}
 

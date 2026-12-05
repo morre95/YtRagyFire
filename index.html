@@ -105,6 +105,7 @@ a:hover { text-decoration-thickness:2px; }
         <label>Undertextspråk<input name="languages" value="sv,en" maxlength="160" required></label>
       </div>
       <label class="check-row"><input id="import-all" type="checkbox" checked> Alla videor</label>
+      <p id="import-video-count" class="status" role="status"></p>
       <div class="channel-picker category-picker">
         <label>Kategorier (valfritt)<input name="categories" placeholder="Till exempel AI, Teknik"
           autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false"
@@ -418,7 +419,10 @@ const closeImportSuggestions = autocomplete(importUrl, {
       throw new Error(`${message} ${suggestionFallback}`);
     }
   },
-  choose(channel) { importUrl.value = channel.value; },
+  choose(channel) {
+    importUrl.value = channel.value;
+    showVideoCount();
+  },
 });
 
 function searchable(text) {
@@ -533,15 +537,66 @@ el("advanced-channels").addEventListener("change", (event) => {
   updateAction();
 });
 
-function updateImportLimit() {
-  el("import-limit").disabled = el("import-all").checked;
+const importAll = el("import-all");
+const videoNumber = new Intl.NumberFormat("sv-SE");
+let fullCatalog;
+let countVersion = 0;
+
+function fullChannelCatalog(url) {
+  if (fullCatalog?.url === url) return fullCatalog.promise;
+  const entry = {url, promise: api("channel", {url, limit: null})};
+  fullCatalog = entry;
+  entry.promise.catch(() => {
+    if (fullCatalog === entry) fullCatalog = undefined;
+  });
+  return entry.promise;
 }
-el("import-all").addEventListener("change", updateImportLimit);
+function clearVideoCount() {
+  countVersion++;
+  status("import-video-count", "");
+}
+function displayVideoCount(count) {
+  const label = count === 1 ? "offentlig video" : "offentliga videor";
+  status("import-video-count", `${videoNumber.format(count)} ${label} på kanalen.`);
+}
+async function showVideoCount() {
+  clearVideoCount();
+  const url = importUrl.value.trim();
+  if (!importAll.checked || !url) return;
+  const requested = countVersion;
+  status("import-video-count", "Räknar kanalens videor …");
+  try {
+    const channel = await fullChannelCatalog(url);
+    if (requested === countVersion) displayVideoCount(channel.videos.length);
+  } catch (error) {
+    if (requested === countVersion) status("import-video-count", error.message, true);
+  }
+}
+async function channelForImport(data) {
+  if (data.limit !== null) return api("channel", data);
+  const settings = await api("import-options", data);
+  const channel = await fullChannelCatalog(data.url.trim());
+  displayVideoCount(channel.videos.length);
+  return {...channel, ...settings};
+}
+function updateImportLimit() {
+  el("import-limit").disabled = importAll.checked;
+}
+importAll.addEventListener("change", () => {
+  updateImportLimit();
+  showVideoCount();
+});
+importUrl.addEventListener("input", (event) => {
+  clearVideoCount();
+  if (event.inputType === "insertFromPaste") showVideoCount();
+});
+importUrl.addEventListener("change", showVideoCount);
 updateImportLimit();
+showVideoCount();
 el("import").addEventListener("submit", async (event) => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.currentTarget));
-  data.limit = el("import-all").checked ? null : Number(data.limit);
+  data.limit = importAll.checked ? null : Number(data.limit);
   closeImportSuggestions();
   const controls = [...event.currentTarget.elements];
   controls.forEach((control) => control.disabled = true);
@@ -554,7 +609,7 @@ el("import").addEventListener("submit", async (event) => {
   const errors = [];
   let rateLimit = null;
   try {
-    const channel = await api("channel", data);
+    const channel = await channelForImport(data);
     for (const [index, video] of channel.videos.entries()) {
       status("import-status", `Video ${index + 1} av ${channel.videos.length} · ${video.title}`);
       try {
