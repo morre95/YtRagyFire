@@ -85,6 +85,7 @@ details { margin-top:1.15rem; padding-top:.95rem; border-top:1px solid var(--lin
 a { color:#185440; }
 a:hover { text-decoration-thickness:2px; }
 @media (max-width:740px) { .layout { grid-template-columns:1fr; } }
+@media (max-width:460px) { #advanced-picker .settings { grid-template-columns:1fr; } }
 </style>
 </head>
 <body>
@@ -119,9 +120,6 @@ a:hover { text-decoration-thickness:2px; }
         <label>Till och med<input id="import-date-to" name="date_to" type="date" required disabled></label>
       </div>
       <p id="import-video-count" class="status" role="status"></p>
-      <div id="retry-video-count" class="actions" hidden>
-        <button type="button" class="secondary">Räkna igen</button>
-      </div>
       <label>Undertextspråk<input name="languages" value="sv,en" maxlength="160" required></label>
       <div class="channel-picker category-picker">
         <label>Kategorier (valfritt)<input name="categories" placeholder="Till exempel AI, Teknik"
@@ -129,7 +127,13 @@ a:hover { text-decoration-thickness:2px; }
           aria-controls="import-category-suggestions"></label>
         <ul id="import-category-suggestions" class="channel-suggestions" role="listbox" aria-label="Befintliga kategorier" hidden></ul>
       </div>
-      <div class="actions"><button id="submit-import">Importera kanal</button></div>
+      <div class="channel-picker category-picker">
+        <label>Taggar (valfritt)<input name="tags" placeholder="Till exempel tutorial, nyheter"
+          autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false"
+          aria-controls="import-tag-suggestions" data-tag-suggestions="tags?used=1"></label>
+        <ul id="import-tag-suggestions" class="channel-suggestions" role="listbox" aria-label="Befintliga taggar" hidden></ul>
+      </div>
+      <div class="actions"><button>Importera kanal</button></div>
     </form>
     <p id="import-status" class="status" role="status"></p>
     <details id="import-errors" hidden>
@@ -148,6 +152,12 @@ a:hover { text-decoration-thickness:2px; }
             autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false"
             aria-controls="manual-category-suggestions"></label>
           <ul id="manual-category-suggestions" class="channel-suggestions" role="listbox" aria-label="Befintliga kategorier" hidden></ul>
+        </div>
+        <div class="channel-picker category-picker">
+          <label>Taggar (valfritt)<input name="tags" placeholder="Till exempel tutorial, nyheter"
+            autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false"
+            aria-controls="manual-tag-suggestions" data-tag-suggestions="tags?used=1"></label>
+          <ul id="manual-tag-suggestions" class="channel-suggestions" role="listbox" aria-label="Befintliga taggar" hidden></ul>
         </div>
         <div><button>Spara undertext</button></div>
       </form>
@@ -181,7 +191,12 @@ a:hover { text-decoration-thickness:2px; }
       </div>
       <fieldset id="advanced-picker" hidden disabled>
         <legend>Välj minst två kanaler</legend>
-        <label>Filtrera kanaler<input id="advanced-filter" type="search" placeholder="Kanalnamn eller kategori"></label>
+        <div class="settings">
+          <label>Filtrera kanaler<input id="advanced-filter" type="search" placeholder="Kanalnamn eller kategori"></label>
+          <label><span id="advanced-tag-label">Tagg</span>
+            <select id="advanced-tag" aria-labelledby="advanced-tag-label"><option value="">Alla taggar</option></select>
+          </label>
+        </div>
         <div id="advanced-channels" class="channel-checklist"></div>
         <p id="advanced-selection" class="status" aria-live="polite"></p>
       </fieldset>
@@ -220,8 +235,8 @@ a:hover { text-decoration-thickness:2px; }
       <ul id="channel-videos" class="sources"></ul>
     </details>
   </section>
-  <section id="channel-organization" class="panel" aria-labelledby="category-title" hidden>
-    <h2 id="category-title">Kategorier</h2>
+  <section id="channel-organization" class="panel" aria-labelledby="organization-title" hidden>
+    <h2 id="organization-title">Kategorier och taggar</h2>
     <form id="category-form">
       <div class="channel-picker category-picker">
         <label>Kategorinamn, separerade med kommatecken<input id="category-input" placeholder="Till exempel AI, Teknik"
@@ -232,6 +247,16 @@ a:hover { text-decoration-thickness:2px; }
       <div><button>Spara kategorier</button></div>
     </form>
     <p id="category-status" class="status" role="status"></p>
+    <form id="tag-form">
+      <div class="channel-picker category-picker">
+        <label>Taggar, separerade med kommatecken<input id="tag-input" placeholder="Till exempel tutorial, nyheter"
+          autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false"
+          aria-controls="tag-suggestions" data-tag-suggestions="tags"></label>
+        <ul id="tag-suggestions" class="channel-suggestions" role="listbox" aria-label="Taggförslag" hidden></ul>
+      </div>
+      <div class="actions"><button type="submit">Spara taggar</button></div>
+    </form>
+    <p id="tag-status" class="status" role="status"></p>
   </section>
 </main>
 <script>
@@ -320,6 +345,11 @@ async function refresh(preferred = el("channel").value, forceUpdates = false) {
   const choices = channelGroups(channelCatalog);
   el("channel").replaceChildren(...(choices.length ? choices : [new Option("Importera en kanal", "")]));
   if (channelCatalog.some((channel) => channel.id === preferred)) el("channel").value = preferred;
+  const tagFilter = el("advanced-tag");
+  const preferredTag = tagFilter.value;
+  const tags = [...new Set(channelCatalog.flatMap((channel) => channel.tags ?? []))].sort(channelSort.compare);
+  tagFilter.replaceChildren(new Option("Alla taggar", ""), ...tags.map((tag) => new Option(tag, tag)));
+  if (tags.includes(preferredTag)) tagFilter.value = preferredTag;
   if (advanced) renderAdvancedChannels();
   updateAction();
   checkChannelUpdates(forceUpdates);
@@ -462,32 +492,33 @@ function searchable(text) {
   return text.toLocaleLowerCase("sv").normalize("NFD").replace(/\p{M}/gu, "");
 }
 
-function categorySegment(input) {
+function labelSegment(input) {
   const {value, selectionStart} = input;
   const start = value.slice(0, selectionStart).lastIndexOf(",") + 1;
   const comma = value.indexOf(",", selectionStart);
   const end = comma < 0 ? value.length : comma;
   return {start, end};
 }
-function categoryKey(text) {
+function labelKey(text) {
   return text.trim().replace(/\s+/g, " ").normalize("NFC").toLocaleLowerCase("sv");
 }
-for (const input of document.querySelectorAll("[name=categories], #category-input")) {
+for (const input of document.querySelectorAll("[name=categories], #category-input, [data-tag-suggestions]")) {
+  const endpoint = input.dataset.tagSuggestions ?? "categories";
   autocomplete(input, {
     suggestOnFocus: true,
     async lookup() {
-      const {start, end} = categorySegment(input);
-      const query = searchable(categoryKey(input.value.slice(start, end)));
-      const selected = new Set((input.value.slice(0, start) + input.value.slice(end)).split(",").map(categoryKey));
-      const names = await api("categories");
-      return names.filter((name) => !selected.has(categoryKey(name)) && searchable(name).includes(query))
+      const {start, end} = labelSegment(input);
+      const query = searchable(labelKey(input.value.slice(start, end)));
+      const selected = new Set((input.value.slice(0, start) + input.value.slice(end)).split(",").map(labelKey));
+      const names = await api(endpoint);
+      return names.filter((name) => !selected.has(labelKey(name)) && searchable(name).includes(query))
         .sort((a, b) => Number(searchable(b).startsWith(query)) - Number(searchable(a).startsWith(query))
           || channelSort.compare(a, b))
         .slice(0, 8).map((name) => ({name}));
     },
-    choose(category) {
-      const {start, end} = categorySegment(input);
-      input.setRangeText((start ? " " : "") + category.name, start, end, "end");
+    choose(label) {
+      const {start, end} = labelSegment(input);
+      input.setRangeText((start ? " " : "") + label.name, start, end, "end");
     },
   });
 }
@@ -500,7 +531,7 @@ function matchingChannels(text) {
     const detail = (channel.categories ?? []).join(", ");
     const name = searchable(channel.name);
     const searchableChannel = `${name} ${searchable(detail)}`;
-    return {id: channel.id, name: channel.name, detail,
+    return {id: channel.id, name: channel.name, detail, tags: channel.tags ?? [],
       match: words.every((word) => searchableChannel.includes(word)), prefix: name.startsWith(query)};
   }).filter((channel) => channel.match)
     .sort((a, b) => Number(b.prefix) - Number(a.prefix) || channelSort.compare(a.name, b.name));
@@ -516,7 +547,9 @@ const closeLocalSuggestions = autocomplete(findChannel, {
 });
 
 function renderAdvancedChannels() {
-  const matches = matchingChannels(el("advanced-filter").value);
+  const tag = el("advanced-tag").value;
+  const matches = matchingChannels(el("advanced-filter").value)
+    .filter((channel) => !tag || channel.tags.includes(tag));
   const list = el("advanced-channels");
   list.replaceChildren();
   if (!matches.length) {
@@ -540,6 +573,11 @@ function renderAdvancedChannels() {
       categories.textContent = channel.detail;
       name.append(categories);
     }
+    if (channel.tags.length) {
+      const tags = document.createElement("small");
+      tags.textContent = "Taggar · " + channel.tags.join(", ");
+      name.append(tags);
+    }
     wrapper.append(checkbox, name);
     list.append(wrapper);
   }
@@ -560,6 +598,7 @@ function setSearchMode(next) {
 el("simple-search").addEventListener("click", () => setSearchMode(false));
 el("advanced-search").addEventListener("click", () => setSearchMode(true));
 el("advanced-filter").addEventListener("input", renderAdvancedChannels);
+el("advanced-tag").addEventListener("change", renderAdvancedChannels);
 el("advanced-filter").addEventListener("keydown", (event) => {
   if (event.key === "Enter") event.preventDefault();
 });
@@ -572,130 +611,57 @@ el("advanced-channels").addEventListener("change", (event) => {
 });
 
 const importAll = el("import-all");
-const importRange = el("import-range");
-const dateFrom = el("import-date-from");
-const dateTo = el("import-date-to");
 const videoNumber = new Intl.NumberFormat("sv-SE");
 let fullCatalog;
-let dateSelection;
 let countVersion = 0;
 
 function fullChannelCatalog(url) {
-  if (fullCatalog?.url === url) return fullCatalog;
+  if (fullCatalog?.url === url) return fullCatalog.promise;
   const entry = {url, promise: api("channel", {url, limit: null})};
   fullCatalog = entry;
   entry.promise.catch(() => {
     if (fullCatalog === entry) fullCatalog = undefined;
   });
-  return entry;
-}
-function updateImportButton() {
-  el("submit-import").disabled = importing || (importRange.checked && !dateSelection);
+  return entry.promise;
 }
 function clearVideoCount() {
   countVersion++;
-  dateSelection = undefined;
-  updateImportButton();
-  el("retry-video-count").hidden = true;
   status("import-video-count", "");
-}
-function datedCatalogIsCurrent(entry) {
-  return entry === fullCatalog && importRange.checked && importUrl.value.trim() === entry.url;
-}
-function loadPublicationDates(entry, channel) {
-  if (entry.dateLookup) return entry.dateLookup;
-  const dates = channel.publication_dates;
-  const missing = channel.videos.filter(({video_id}) => !Object.hasOwn(dates, video_id));
-  const total = channel.videos.length;
-  entry.dateLookup = (async () => {
-    for (const [index, {video_id}] of missing.entries()) {
-      if (!datedCatalogIsCurrent(entry)) return;
-      if (dateFrom.value.length === 10 && dateTo.value.length === 10 && dateFrom.value <= dateTo.value) {
-        const checked = total - missing.length + index;
-        status("import-video-count", `Kontrollerar publiceringsdatum · ${videoNumber.format(checked)} av ${videoNumber.format(total)} videor`);
-      }
-      try {
-        const {published_date} = await api("video-publication-date", {video_id});
-        dates[video_id] = published_date;
-      } catch (error) {
-        if (error.status !== 400) throw error;
-        dates[video_id] = null;
-      }
-    }
-  })().finally(() => { entry.dateLookup = undefined; });
-  return entry.dateLookup;
 }
 async function showVideoCount() {
   clearVideoCount();
   const url = importUrl.value.trim();
-  const dateRange = importRange.checked;
-  if (!(importAll.checked || dateRange) || !url) return;
-  const start = dateFrom.value;
-  const end = dateTo.value;
-  if (dateRange && (!start || !end)) return;
-  if (dateRange && (start.length !== 10 || end.length !== 10)) {
-    status("import-video-count", "Ange ett giltigt startdatum och slutdatum.", true);
-    return;
-  }
-  if (dateRange && start > end) {
-    status("import-video-count", "Startdatumet måste vara samma som eller tidigare än slutdatumet.", true);
-    return;
-  }
+  if (!importAll.checked || !url) return;
   const requested = countVersion;
   status("import-video-count", "Räknar kanalens videor …");
   try {
-    const entry = fullChannelCatalog(url);
-    const channel = await entry.promise;
+    const channel = await fullChannelCatalog(url);
     if (requested !== countVersion) return;
-    let videos = channel.videos;
-    let unknownDates = 0;
-    if (dateRange) {
-      await loadPublicationDates(entry, channel);
-      if (requested !== countVersion) return;
-      const dates = channel.publication_dates;
-      unknownDates = channel.videos.filter(({video_id}) => !dates[video_id]).length;
-      videos = channel.videos.filter(({video_id}) => {
-        const published = dates[video_id];
-        return published && start <= published && published <= end;
-      });
-    }
     const imported = new Set(await api("imported-videos/" + encodeURIComponent(channel.channel_id)));
     if (requested !== countVersion) return;
-    const total = videos.length;
-    const done = videos.filter(({video_id}) => imported.has(video_id)).length;
-    const label = dateRange ? (total === 1 ? "video i intervallet" : "videor i intervallet")
-      : (total === 1 ? "offentlig video på kanalen" : "offentliga videor på kanalen");
-    const unknownLabel = unknownDates === 1 ? "video" : "videor";
-    const note = unknownDates ? `. Publiceringsdatum saknas för ${videoNumber.format(unknownDates)} ${unknownLabel}.` : "";
-    status("import-video-count", `${videoNumber.format(total)} ${label} · `
-      + `Redan importerade ${videoNumber.format(done)} · Återstår ${videoNumber.format(total - done)}${note}`);
-    if (dateRange) {
-      dateSelection = {...channel, videos};
-      updateImportButton();
-    }
-    el("retry-video-count").hidden = !unknownDates;
+    const total = channel.videos.length;
+    const done = channel.videos.filter((video) => imported.has(video.video_id)).length;
+    const label = total === 1 ? "offentlig video" : "offentliga videor";
+    status("import-video-count", `${videoNumber.format(total)} ${label} på kanalen · `
+      + `Redan importerade ${videoNumber.format(done)} · Återstår ${videoNumber.format(total - done)}`);
   } catch (error) {
-    if (requested !== countVersion) return;
-    status("import-video-count", error.message, true);
-    el("retry-video-count").hidden = !dateRange;
+    if (requested === countVersion) status("import-video-count", error.message, true);
   }
 }
 async function channelForImport(data) {
   if (data.limit !== null) return api("channel", data);
-  const selection = dateSelection;
   const settings = await api("import-options", data);
-  const channel = settings.date_from ? selection : await fullChannelCatalog(data.url.trim()).promise;
+  const channel = await fullChannelCatalog(data.url.trim());
   return {...channel, ...settings};
 }
 function updateImportSelection() {
   const recent = el("import-recent").checked;
-  const dateRange = importRange.checked;
+  const dateRange = el("import-range").checked;
   el("import-limit-field").hidden = !recent;
   el("import-limit").disabled = !recent;
   el("import-date-fields").hidden = !dateRange;
-  dateFrom.disabled = !dateRange;
-  dateTo.disabled = !dateRange;
-  updateImportButton();
+  el("import-date-from").disabled = !dateRange;
+  el("import-date-to").disabled = !dateRange;
 }
 function lockImports(active) {
   importing = active;
@@ -748,7 +714,7 @@ function checkChannelUpdates(force = false) {
     }
   });
 }
-async function importVideos(channel, statusId, categories = "") {
+async function importVideos(channel, statusId, labels = {}) {
   const result = {added: 0, skipped: 0, missing: 0, outsideRange: 0, unknownDate: 0,
     errors: [], rateLimit: null, lastImported: -1};
   const dateRange = channel.date_from ? {date_from: channel.date_from, date_to: channel.date_to} : {};
@@ -757,7 +723,7 @@ async function importVideos(channel, statusId, categories = "") {
     status(statusId, `${action} ${index + 1} av ${channel.videos.length} · ${video.title}`);
     try {
       const outcome = await api("video", {...video, channel:channel.channel,
-        channel_id:channel.channel_id, languages:channel.languages, categories, ...dateRange});
+        channel_id:channel.channel_id, languages:channel.languages, ...labels, ...dateRange});
       if (outcome.status === "outside_range") {
         result.outsideRange++;
         continue;
@@ -772,7 +738,7 @@ async function importVideos(channel, statusId, categories = "") {
       }
       if (outcome.status === "added") result.added++;
       if (outcome.status === "exists") result.skipped++;
-      categories = "";
+      labels = {};
       result.lastImported = index;
     } catch (error) {
       if (error.status === 429) {
@@ -785,9 +751,8 @@ async function importVideos(channel, statusId, categories = "") {
   }
   return result;
 }
-function importMessage(result, videoCount, dateRange = false) {
-  if (!videoCount) return dateRange ? "Inga videor med känt publiceringsdatum matchade datumintervallet."
-    : "Kanalens videolista var tom.";
+function importMessage(result, videoCount) {
+  if (!videoCount) return "Kanalens videolista var tom.";
   let message = `Nya: ${result.added}. Redan importerade: ${result.skipped}. Saknar undertext på språken: ${result.missing}.`;
   if (result.outsideRange + result.unknownDate === videoCount) {
     message = "Inga videor med känt publiceringsdatum matchade datumintervallet.";
@@ -833,19 +798,6 @@ el("import-modes").addEventListener("change", () => {
   updateImportSelection();
   showVideoCount();
 });
-for (const dateInput of [dateFrom, dateTo]) {
-  dateInput.addEventListener("input", clearVideoCount);
-  dateInput.addEventListener("change", showVideoCount);
-}
-el("retry-video-count").addEventListener("click", async () => {
-  if (fullCatalog?.url === importUrl.value.trim()) {
-    const channel = await fullCatalog.promise;
-    for (const [id, published] of Object.entries(channel.publication_dates)) {
-      if (published === null) delete channel.publication_dates[id];
-    }
-  }
-  showVideoCount();
-});
 importUrl.addEventListener("input", (event) => {
   clearVideoCount();
   if (event.inputType === "insertFromPaste") showVideoCount();
@@ -855,7 +807,7 @@ updateImportSelection();
 showVideoCount();
 el("import").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (importing || (importRange.checked && !dateSelection)) return;
+  if (importing) return;
   const data = Object.fromEntries(new FormData(event.currentTarget));
   data.limit = data.import_mode === "recent" ? Number(data.limit) : null;
   delete data.import_mode;
@@ -869,7 +821,7 @@ el("import").addEventListener("submit", async (event) => {
   let result;
   try {
     channel = await channelForImport(data);
-    result = await importVideos(channel, "import-status", data.categories);
+    result = await importVideos(channel, "import-status", {categories: data.categories, tags: data.tags});
     const originalScope = el("channel").value;
     await refresh(channel.channel_id);
     if (!advanced && originalScope !== el("channel").value) clearAnswer();
@@ -885,13 +837,12 @@ el("import").addEventListener("submit", async (event) => {
       }
       el("import-errors").hidden = false;
     }
-    status("import-status", importMessage(result, channel.videos.length, Boolean(channel.date_from)),
-      Boolean(result.rateLimit || result.errors.length));
+    status("import-status", importMessage(result, channel.videos.length), Boolean(result.rateLimit || result.errors.length));
   } catch (error) {
     status("import-status", error.message, true);
   } finally {
     lockImports(false);
-    if (channel && (importAll.checked || importRange.checked)) showVideoCount();
+    if (channel && importAll.checked) showVideoCount();
     const scope = el("channel").value;
     if (result?.rateLimit && channel.channel_id === scope) {
       channelUpdate = {scope, message: "Importen pausades. Vänta innan du kontrollerar igen."};
@@ -1021,25 +972,31 @@ async function showChannelPage(encodedScope) {
   el("channel-organization").hidden = false;
   status("channel-status", "");
 
-  const categoryForm = el("category-form");
-  const categoryInput = el("category-input");
-  categoryInput.value = (channel.categories ?? []).join(", ");
-  categoryForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const categories = categoryInput.value;
-    const controls = [...categoryForm.elements];
-    controls.forEach((control) => control.disabled = true);
-    status("category-status", "Sparar …");
-    try {
-      const saved = await api("channel-categories", {channel_id: scope, categories});
-      categoryInput.value = saved.categories.join(", ");
-      status("category-status", "Kategorierna sparades.");
-    } catch (error) {
-      status("category-status", error.message, true);
-    } finally {
-      controls.forEach((control) => control.disabled = false);
-    }
-  });
+  for (const [id, field, confirmation] of [
+    ["category", "categories", "Kategorierna sparades."],
+    ["tag", "tags", "Taggarna sparades."],
+  ]) {
+    const form = el(`${id}-form`);
+    const labelInput = el(`${id}-input`);
+    const statusId = `${id}-status`;
+    labelInput.value = (channel[field] ?? []).join(", ");
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const labels = labelInput.value;
+      const controls = [...form.elements];
+      controls.forEach((control) => control.disabled = true);
+      status(statusId, "Sparar …");
+      try {
+        const saved = await api(`channel-${field}`, {channel_id: scope, [field]: labels});
+        labelInput.value = saved[field].join(", ");
+        status(statusId, confirmation);
+      } catch (error) {
+        status(statusId, error.message, true);
+      } finally {
+        controls.forEach((control) => control.disabled = false);
+      }
+    });
+  }
 
   const videoDetails = el("channel-video-details");
   videoDetails.addEventListener("toggle", () => {

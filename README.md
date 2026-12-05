@@ -23,14 +23,14 @@ yt-dlp installeras automatiskt när du startar appen med `uv run app.py`. För a
 1. Ange en kanallänk eller ett `@kanalnamn`. När du skriver `@` följt av minst två tecken visar appen kanalförslag från YouTube.
 2. Välj **Senaste videor**, **Alla videor** eller **Datumintervall**. De två senare söker i kanalens offentliga uppladdningar, inklusive Shorts och arkiverade livesändningar. Med **Alla videor** visas hur många videor som finns på kanalen, hur många av dem som redan är importerade och hur många som återstår. Siffrorna visas när du har valt ett kanalförslag eller lämnat länkfältet och videolistan har hämtats. Låt sidan vara öppen medan importen pågår.
 3. Ange språkkoder i prioriteringsordning, till exempel `sv,en` eller `en-US,en`.
-4. Ange valfria kategorier, till exempel `AI, Teknik`, innan du importerar. Du får förslag från befintliga kategorier. Du kan också ange kategorier när du lägger till en undertextfil.
+4. Ange valfria kategorier och taggar innan du importerar. Skriv flera namn med kommatecken mellan dem. Fälten föreslår namn som redan används, och du kan skriva egna. Du kan också ange kategorier och taggar när du lägger till en undertextfil.
 5. Välj den importerade kanalen och ställ din fråga. Kanalväljaren grupperar kanalerna efter kategori. Fältet **Sök bland importerade kanaler** ger förslag från den lokala databasen när du skriver ett kanalnamn eller en kategori.
 
 Under kanalväljaren visar appen hur många offentliga uppladdningar som är nyare än den senast publicerade videon du har importerat från kanalen. **Importera nyare videor** hämtar dem från äldst till nyast och använder undertextspråken från importformuläret. Med **Kontrollera igen** kan du uppdatera antalet.
 
 Importen väljer ett spår per video enligt din språkordning. Den använder manuella undertexter och automatiska undertexter på originalspråket. Videor utan ett sådant spår på de angivna språken hoppas över. En ny import hoppar över videor som redan finns.
 
-För **Datumintervall** anger du **Från och med** och **Till och med**. Båda dagarna ingår, och videons publiceringsdatum räknas i UTC. Innan du kan starta importen visas hur många videor som finns i intervallet, hur många som redan är importerade och hur många som återstår. Videor vars publiceringsdatum inte kan fastställas redovisas separat. Appen sparar kända datum så att nya intervall kan räknas snabbare. Första kontrollen kan ta tid på stora kanaler.
+För **Datumintervall** anger du **Från och med** och **Till och med**. Båda dagarna ingår, och videons publiceringsdatum räknas i UTC. Datumkontrollen startar när du klickar på **Importera kanal**. Appen sparar kända datum och hämtar undertexter för de videor i intervallet som återstår att importera. Första importen kan ta tid på stora kanaler.
 
 Vid HTTP 429 pausar appen importen. Det som redan har importerats finns kvar. Vänta innan du försöker igen och börja gärna med en video. För en engelskspråkig kanal kan du ange `en`.
 
@@ -44,11 +44,11 @@ Välj en importerad kanal och klicka på **Öppna kanalsidan**. Vid första bes�
 
 Använd **Redigera** för att ändra texten eller **Generera ny sammanfattning** för att ersätta den med en sammanfattning av de videor som finns importerade då. Du kan också skriva en sammanfattning själv.
 
-Under **Kategorier** kan du lägga till, byta eller ta bort kanalens kategorier. Fältet föreslår kategorier som används i den lokala databasen och tar även emot nya namn. Skriv flera namn med kommatecken mellan dem. Kanaler utan kategori visas under **Utan kategori**.
+Under **Kategorier och taggar** kan du redigera kanalens kategorier och ge kanalen en eller flera taggar. Taggfältet föreslår `tutorial`, `nyheter`, `intervju`, `föreläsning` och taggar du redan använder. Du kan också skriva egna taggar. Skriv flera namn med kommatecken mellan dem. Kanalväljaren grupperar kanalerna efter kategori och visar kanaler utan kategori under **Utan kategori**.
 
 ## Fråga flera kanaler
 
-Öppna **Avancerad sökning** under **Ställ en fråga**, markera minst två kanaler och skriv din fråga. Du kan filtrera listan på kanalnamn eller kategori medan du väljer. Appen visar upp till tre undertextutdrag per kanal med kanalnamn och tidslänk. Med AI-svar aktiverat får du ett gemensamt svar som anger vilka kanaler uppgifterna kommer från.
+Öppna **Avancerad sökning** under **Ställ en fråga**, markera minst två kanaler och skriv din fråga. Du kan kombinera filtret för kanalnamn eller kategori med menyn **Tagg**. Markerade kanaler visas under listan medan du byter filter. Appen visar upp till tre undertextutdrag per kanal med kanalnamn och tidslänk. Med AI-svar aktiverat får du ett gemensamt svar som anger vilka kanaler uppgifterna kommer från.
 
 ## Aktivera AI-svar
 

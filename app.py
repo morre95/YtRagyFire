@@ -33,7 +33,7 @@ CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
 CHANNEL_HANDLE = re.compile(r"@[\w.-]+")
 LANGUAGE = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,34}")
 STAMP = re.compile(r"(?:(\d{1,}):)?(\d{2}):(\d{2})[.,](\d{3})")
-VIDEO_OPTIONS = ["--skip-download", "--no-playlist", "--ignore-no-formats-error"]
+SUGGESTED_TAGS = ("tutorial", "nyheter", "intervju", "föreläsning")
 EMBED_MODEL = "Qwen/Qwen3-VL-Embedding-2B"
 EMBED_REVISION = "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda"
 EMBED_CACHE_KEY = f"{EMBED_MODEL}@{EMBED_REVISION}"
@@ -106,6 +106,15 @@ def initialize():
                 channel_id TEXT NOT NULL,
                 category_key TEXT NOT NULL REFERENCES categories(key),
                 PRIMARY KEY (channel_id, category_key)
+            );
+            CREATE TABLE IF NOT EXISTS tags (
+                key TEXT NOT NULL PRIMARY KEY,
+                name TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS channel_tags (
+                channel_id TEXT NOT NULL,
+                tag_key TEXT NOT NULL REFERENCES tags(key),
+                PRIMARY KEY (channel_id, tag_key)
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
                 text, content='chunks', content_rowid='id', tokenize='unicode61'
@@ -207,17 +216,25 @@ def playlist_videos(playlist):
             yield entry
 
 
-def parse_categories(value):
+def parse_labels(value, *, plural, label_name):
     if not isinstance(value, str):
-        raise UserError("Ange kategorier som text, separerade med kommatecken.")
-    categories = {}
+        raise UserError(f"Ange {plural} som text, separerade med kommatecken.")
+    labels = {}
     for item in value.split(","):
         name = normalize("NFC", " ".join(item.split()))
         if len(name) > 60:
-            raise UserError("Ett kategorinamn får innehålla högst 60 tecken.")
+            raise UserError(f"Ett {label_name} får innehålla högst 60 tecken.")
         if name:
-            categories.setdefault(normalize("NFC", name.casefold()), name)
-    return categories
+            labels.setdefault(normalize("NFC", name.casefold()), name)
+    return labels
+
+
+def parse_categories(value):
+    return parse_labels(value, plural="kategorier", label_name="kategorinamn")
+
+
+def parse_tags(value):
+    return parse_labels(value, plural="taggar", label_name="taggnamn")
 
 
 def import_date_range(data):
@@ -240,23 +257,12 @@ def import_options(data):
     if not 1 <= len(languages) <= 5 or not all(LANGUAGE.fullmatch(code) for code in languages):
         raise UserError("Ange 1–5 språkkoder, till exempel sv,en.")
     parse_categories(data.get("categories", ""))
+    parse_tags(data.get("tags", ""))
     settings = {"languages": languages}
     period = import_date_range(data)
     if period is not None:
         settings["date_from"], settings["date_to"] = period
     return settings
-
-
-def cached_publication_dates(video_ids):
-    dates = {}
-    with database() as db:
-        for offset in range(0, len(video_ids), 500):
-            batch = video_ids[offset:offset + 500]
-            placeholders = ",".join("?" for _ in batch)
-            rows = db.execute(f"SELECT video_id, published_date FROM video_publication_dates "
-                              f"WHERE video_id IN ({placeholders})", batch)
-            dates.update((row["video_id"], row["published_date"]) for row in rows)
-    return dates
 
 
 def list_channel(data):
@@ -282,12 +288,9 @@ def list_channel(data):
     if not CHANNEL_ID.fullmatch(channel_id):
         raise UserError("Kunde inte identifiera kanalens ID.")
     channel = playlist.get("channel") or playlist.get("uploader") or playlist.get("title") or channel_id
-    catalog = {"channel_id": channel_id, "channel": channel, **settings,
-               "videos": [{"video_id": video_id, "title": video.get("title") or video_id}
-                          for video_id, video in videos.items()]}
-    if full_catalog:
-        catalog["publication_dates"] = cached_publication_dates(list(videos))
-    return catalog
+    return {"channel_id": channel_id, "channel": channel, **settings,
+            "videos": [{"video_id": video_id, "title": video.get("title") or video_id}
+                       for video_id, video in videos.items()]}
 
 
 @lru_cache(maxsize=64)
@@ -369,7 +372,20 @@ def add_channel_categories(db, scope, categories):
                    ((scope, key) for key in categories))
 
 
-def save_video(channel_id, video_id, channel, title, cues, *, categories=None, replace=False):
+def add_channel_tags(db, scope, tags):
+    db.executemany("INSERT OR IGNORE INTO tags(key, name) VALUES (?, ?)", tags.items())
+    db.executemany("INSERT OR IGNORE INTO channel_tags(channel_id, tag_key) VALUES (?, ?)",
+                   ((scope, key) for key in tags))
+
+
+def add_import_labels(db, scope, categories, tags):
+    if categories:
+        add_channel_categories(db, scope, categories)
+    if tags:
+        add_channel_tags(db, scope, tags)
+
+
+def save_video(channel_id, video_id, channel, title, cues, *, categories=None, tags=None, replace=False):
     chunks = chunk_cues(cues)
     if not chunks:
         raise UserError("Undertexten innehåller inga läsbara tidsstämplade repliker.")
@@ -378,8 +394,7 @@ def save_video(channel_id, video_id, channel, title, cues, *, categories=None, r
             INSERT OR IGNORE INTO videos(channel_id, video_id, channel, title, demo)
             VALUES (?, ?, ?, ?, 0)
         """, (channel_id, video_id, channel, title)).rowcount
-        if categories:
-            add_channel_categories(db, channel_id, categories)
+        add_import_labels(db, channel_id, categories, tags)
         if not inserted and not replace:
             return {"status": "exists"}
         if not inserted:
@@ -422,32 +437,6 @@ def publication_date(info):
     return None
 
 
-def read_video_info(video_id, *, stage):
-    options = VIDEO_OPTIONS + ["--extractor-args", "youtube:skip=translated_subs", "--dump-single-json"]
-    return json.loads(run_ytdlp(options + ["--", youtube_url(video_id)], 90, stage=stage))
-
-
-def save_publication_date(video_id, published):
-    with database() as db:
-        db.execute("""
-            INSERT INTO video_publication_dates(video_id, published_date) VALUES (?, ?)
-            ON CONFLICT(video_id) DO UPDATE SET published_date=excluded.published_date
-        """, (video_id, published))
-
-
-def video_publication_date(data):
-    video_id = data.get("video_id")
-    if not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id):
-        raise UserError("Ogiltigt video-ID.")
-    published = cached_publication_dates([video_id]).get(video_id)
-    if published is None:
-        info = read_video_info(video_id, stage="Kontroll av publiceringsdatum")
-        published = publication_date(info)
-        if published is not None:
-            save_publication_date(video_id, published)
-    return {"published_date": published}
-
-
 def import_video(data):
     channel_id = data["channel_id"]
     video_id = data["video_id"]
@@ -457,6 +446,7 @@ def import_video(data):
     if not 1 <= len(languages) <= 5 or not all(LANGUAGE.fullmatch(code) for code in languages):
         raise UserError("Ogiltiga språkkoder.")
     categories = parse_categories(data.get("categories", ""))
+    tags = parse_tags(data.get("tags", ""))
     period = import_date_range(data)
     known_date = None
     with database() as db:
@@ -469,13 +459,20 @@ def import_video(data):
         existing = db.execute("SELECT 1 FROM videos WHERE channel_id=? AND video_id=?",
                               (channel_id, video_id)).fetchone()
         if existing and (period is None or known_date is not None):
-            if categories:
-                add_channel_categories(db, channel_id, categories)
+            add_import_labels(db, channel_id, categories, tags)
             return {"status": "exists"}
-    info = read_video_info(video_id, stage="Sökning efter undertextspår")
+    url = youtube_url(video_id)
+    options = ["--skip-download", "--no-playlist", "--ignore-no-formats-error"]
+    info = json.loads(run_ytdlp(options + ["--extractor-args", "youtube:skip=translated_subs",
+                                          "--dump-single-json", "--", url], 90,
+                               stage="Sökning efter undertextspår"))
     published = publication_date(info)
     if published is not None and published != known_date:
-        save_publication_date(video_id, published)
+        with database() as db:
+            db.execute("""
+                INSERT INTO video_publication_dates(video_id, published_date) VALUES (?, ?)
+                ON CONFLICT(video_id) DO UPDATE SET published_date=excluded.published_date
+            """, (video_id, published))
     if period is not None:
         published = published or known_date
         if published is None:
@@ -483,9 +480,9 @@ def import_video(data):
         if not period[0] <= published <= period[1]:
             return {"status": "outside_range"}
         if existing:
-            if categories:
+            if categories or tags:
                 with database() as db:
-                    add_channel_categories(db, channel_id, categories)
+                    add_import_labels(db, channel_id, categories, tags)
             return {"status": "exists"}
     selected = select_subtitle(info, languages)
     if selected is None:
@@ -501,15 +498,15 @@ def import_video(data):
         prefix = Path(folder) / "caption"
         info_path = Path(folder) / "video.info.json"
         info_path.write_text(json.dumps(info), encoding="utf-8")
-        run_ytdlp(VIDEO_OPTIONS + ["--abort-on-error", flag, "--sub-langs", re.escape(code),
-                                   "--sub-format", "json3", "--sleep-subtitles", "5", "-o", str(prefix),
-                                   "--load-info-json", str(info_path)], 100,
+        run_ytdlp(options + ["--abort-on-error", flag, "--sub-langs", re.escape(code),
+                             "--sub-format", "json3", "--sleep-subtitles", "5", "-o", str(prefix),
+                             "--load-info-json", str(info_path)], 100,
                   stage=f"Hämtning av undertext ({code})")
         path = Path(f"{prefix}.{code}.json3")
         if not path.is_file():
             raise UserError("YouTube listade ett undertextspår, men filen kunde inte hämtas.")
         return save_video(channel_id, video_id, data["channel"][:180],
-                          data["title"][:300], json_cues(path), categories=categories)
+                          data["title"][:300], json_cues(path), categories=categories, tags=tags)
 
 
 def manual_import(data):
@@ -527,8 +524,9 @@ def manual_import(data):
         candidate = channel_path.split("/")[2] if channel_path.startswith("/channel/") else ""
         channel_id = candidate if CHANNEL_ID.fullmatch(candidate) else "local:" + channel_path.casefold()
     categories = parse_categories(data.get("categories", ""))
+    tags = parse_tags(data.get("tags", ""))
     result = save_video(channel_id, video_id, channel, title, caption_cues(data["caption"]),
-                        categories=categories, replace=True)
+                        categories=categories, tags=tags, replace=True)
     return {**result, "channel_id": channel_id}
 
 
@@ -538,13 +536,20 @@ def channels():
             SELECT channel_id AS id, MAX(channel) AS name, COUNT(*) AS videos
             FROM videos GROUP BY channel_id ORDER BY name
         """).fetchall()
-        by_channel = {}
+        categories_by_channel = {}
         for category in db.execute("""
             SELECT channel_id, name FROM channel_categories cc JOIN categories c ON c.key=cc.category_key
             ORDER BY name COLLATE NOCASE
         """):
-            by_channel.setdefault(category["channel_id"], []).append(category["name"])
-    return [{**dict(row), "categories": by_channel.get(row["id"], [])} for row in rows]
+            categories_by_channel.setdefault(category["channel_id"], []).append(category["name"])
+        tags_by_channel = {}
+        for tag in db.execute("""
+            SELECT channel_id, name FROM channel_tags ct JOIN tags t ON t.key=ct.tag_key
+            ORDER BY name COLLATE NOCASE
+        """):
+            tags_by_channel.setdefault(tag["channel_id"], []).append(tag["name"])
+    return [{**dict(row), "categories": categories_by_channel.get(row["id"], []),
+             "tags": tags_by_channel.get(row["id"], [])} for row in rows]
 
 
 def channel_category_names(db, scope):
@@ -560,6 +565,24 @@ def category_options():
             SELECT DISTINCT c.name FROM categories c JOIN channel_categories cc ON cc.category_key=c.key
             ORDER BY c.name COLLATE NOCASE
         """)]
+
+
+def channel_tag_names(db, scope):
+    return [row["name"] for row in db.execute("""
+        SELECT name FROM channel_tags ct JOIN tags t ON t.key=ct.tag_key
+        WHERE channel_id=? ORDER BY name COLLATE NOCASE
+    """, (scope,))]
+
+
+def tag_options(*, used_only=False):
+    with database() as db:
+        names = {row["key"]: row["name"] for row in db.execute("""
+            SELECT DISTINCT t.key, t.name FROM tags t JOIN channel_tags ct ON ct.tag_key=t.key
+        """)}
+    if not used_only:
+        for name in SUGGESTED_TAGS:
+            names.setdefault(name, name)
+    return list(names.values())
 
 
 def imported_video_ids(scope):
@@ -613,6 +636,18 @@ def update_channel_categories(data):
     return {"categories": names}
 
 
+def update_channel_tags(data):
+    scope = data["channel_id"]
+    tags = parse_tags(data["tags"])
+    with database() as db:
+        if not db.execute("SELECT 1 FROM videos WHERE channel_id=? LIMIT 1", (scope,)).fetchone():
+            raise UserError("Kanalen finns inte.")
+        db.execute("DELETE FROM channel_tags WHERE channel_id=?", (scope,))
+        add_channel_tags(db, scope, tags)
+        names = channel_tag_names(db, scope)
+    return {"tags": names}
+
+
 def channel_details(scope):
     with database() as db:
         videos = db.execute("""
@@ -621,11 +656,13 @@ def channel_details(scope):
         """, (scope,)).fetchall()
         saved = db.execute("SELECT summary FROM channel_summaries WHERE channel_id=?", (scope,)).fetchone()
         categories = channel_category_names(db, scope)
+        tags = channel_tag_names(db, scope)
     if not videos:
         return None
     return {"name": max(video["channel"] for video in videos),
             "videos": [{"id": video["video_id"], "title": video["title"]} for video in videos],
             "categories": categories,
+            "tags": tags,
             "summary": saved["summary"] if saved else None,
             "ai": bool(os.environ.get("OPENAI_API_KEY"))}
 
@@ -904,10 +941,10 @@ def ask(data):
 
 ROUTES = {"/api/channel": list_channel, "/api/video": import_video,
           "/api/manual": manual_import, "/api/ask": ask,
-          "/api/video-publication-date": video_publication_date,
           "/api/import-options": import_options,
           "/api/channel-updates": channel_updates,
           "/api/channel-categories": update_channel_categories,
+          "/api/channel-tags": update_channel_tags,
           "/api/channel-suggestions": suggest_channels, "/api/channel-summary": update_channel_summary}
 
 
@@ -939,7 +976,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.local_request():
             return
-        path = urlsplit(self.path).path
+        url = urlsplit(self.path)
+        path = url.path
         if path == "/" or path.startswith("/kanal/"):
             self.send((ROOT / "index.html").read_bytes(), content_type="text/html; charset=utf-8")
         elif path == "/api/status":
@@ -948,6 +986,9 @@ class Handler(BaseHTTPRequestHandler):
                        "ai": bool(answer_model), "answer_model": answer_model})
         elif path == "/api/categories":
             self.send(category_options())
+        elif path == "/api/tags":
+            used_only = parse_qs(url.query).get("used") == ["1"]
+            self.send(tag_options(used_only=used_only))
         elif path.startswith("/api/imported-videos/"):
             scope = unquote(path.removeprefix("/api/imported-videos/"))
             self.send(imported_video_ids(scope))
