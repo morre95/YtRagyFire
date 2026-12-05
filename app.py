@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import contextmanager
+from datetime import date
 from functools import cache, lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import find_spec
@@ -83,6 +84,10 @@ def initialize():
                 FOREIGN KEY (channel_id, video_id) REFERENCES videos(channel_id, video_id)
             );
             CREATE INDEX IF NOT EXISTS chunks_by_video ON chunks(channel_id, video_id);
+            CREATE TABLE IF NOT EXISTS video_publication_dates (
+                video_id TEXT NOT NULL PRIMARY KEY,
+                published_date TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS chunk_embeddings (
                 chunk_id INTEGER NOT NULL REFERENCES chunks(id) ON DELETE CASCADE,
                 model TEXT NOT NULL, embedding BLOB NOT NULL,
@@ -214,13 +219,31 @@ def parse_categories(value):
     return categories
 
 
+def import_date_range(data):
+    if "date_from" not in data and "date_to" not in data:
+        return None
+    start, end = data.get("date_from"), data.get("date_to")
+    try:
+        if date.fromisoformat(start).isoformat() != start or date.fromisoformat(end).isoformat() != end:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise UserError("Ange ett giltigt startdatum och slutdatum.") from None
+    if start > end:
+        raise UserError("Startdatumet måste vara samma som eller tidigare än slutdatumet.")
+    return start, end
+
+
 def import_options(data):
     languages = data.get("languages", "sv,en").split(",")
     languages = list(dict.fromkeys(code.strip() for code in languages if code.strip()))
     if not 1 <= len(languages) <= 5 or not all(LANGUAGE.fullmatch(code) for code in languages):
         raise UserError("Ange 1–5 språkkoder, till exempel sv,en.")
     parse_categories(data.get("categories", ""))
-    return {"languages": languages}
+    settings = {"languages": languages}
+    period = import_date_range(data)
+    if period is not None:
+        settings["date_from"], settings["date_to"] = period
+    return settings
 
 
 def list_channel(data):
@@ -230,11 +253,12 @@ def list_channel(data):
         raise UserError("Välj mellan 1 och 100 videor per import.")
     settings = import_options(data)
     options = ["--flat-playlist", "--dump-single-json"]
-    if limit is None:
+    full_catalog = limit is None or "date_from" in settings
+    if full_catalog:
         url = url.removesuffix("/videos")
     else:
         options += ["--playlist-end", str(limit)]
-    output = run_ytdlp(options + ["--", url], None if limit is None else 90,
+    output = run_ytdlp(options + ["--", url], None if full_catalog else 90,
                        stage="Hämtning av videolistan")
     playlist = json.loads(output)
     videos = {}
@@ -367,6 +391,21 @@ def select_subtitle(info, languages):
     return None
 
 
+def publication_date(info):
+    if info.get("live_status") in {"is_upcoming", "is_live", "post_live"}:
+        return None
+    # YouTube uses release_timestamp for streams and premieres. A release_date by
+    # itself can describe the original release of music, before the YouTube upload.
+    release = info.get("release_date") if info.get("release_timestamp") is not None else None
+    for raw in (release, info.get("upload_date")):
+        if isinstance(raw, str) and re.fullmatch(r"[0-9]{8}", raw):
+            try:
+                return date.fromisoformat(raw).isoformat()
+            except ValueError:
+                continue
+    return None
+
+
 def import_video(data):
     channel_id = data["channel_id"]
     video_id = data["video_id"]
@@ -376,9 +415,18 @@ def import_video(data):
     if not 1 <= len(languages) <= 5 or not all(LANGUAGE.fullmatch(code) for code in languages):
         raise UserError("Ogiltiga språkkoder.")
     categories = parse_categories(data.get("categories", ""))
+    period = import_date_range(data)
+    known_date = None
     with database() as db:
-        if db.execute("SELECT 1 FROM videos WHERE channel_id=? AND video_id=?",
-                      (channel_id, video_id)).fetchone():
+        if period is not None:
+            row = db.execute("SELECT published_date FROM video_publication_dates WHERE video_id=?",
+                             (video_id,)).fetchone()
+            known_date = row["published_date"] if row else None
+            if known_date is not None and not period[0] <= known_date <= period[1]:
+                return {"status": "outside_range"}
+        existing = db.execute("SELECT 1 FROM videos WHERE channel_id=? AND video_id=?",
+                              (channel_id, video_id)).fetchone()
+        if existing and (period is None or known_date is not None):
             if categories:
                 add_channel_categories(db, channel_id, categories)
             return {"status": "exists"}
@@ -387,6 +435,24 @@ def import_video(data):
     info = json.loads(run_ytdlp(options + ["--extractor-args", "youtube:skip=translated_subs",
                                           "--dump-single-json", "--", url], 90,
                                stage="Sökning efter undertextspår"))
+    published = publication_date(info)
+    if published is not None and published != known_date:
+        with database() as db:
+            db.execute("""
+                INSERT INTO video_publication_dates(video_id, published_date) VALUES (?, ?)
+                ON CONFLICT(video_id) DO UPDATE SET published_date=excluded.published_date
+            """, (video_id, published))
+    if period is not None:
+        published = published or known_date
+        if published is None:
+            return {"status": "date_unknown"}
+        if not period[0] <= published <= period[1]:
+            return {"status": "outside_range"}
+        if existing:
+            if categories:
+                with database() as db:
+                    add_channel_categories(db, channel_id, categories)
+            return {"status": "exists"}
     selected = select_subtitle(info, languages)
     if selected is None:
         return {"status": "missing"}

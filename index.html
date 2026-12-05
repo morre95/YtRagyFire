@@ -26,6 +26,8 @@ h2 { font-size:2rem; letter-spacing:-.04em; }
 form { display:grid; gap:.85rem; margin-top:1.25rem; }
 label { display:grid; gap:.35rem; font-size:.9rem; font-weight:650; }
 .settings { display:grid; grid-template-columns:1fr 1fr; gap:.75rem; }
+#import-modes { display:grid; gap:.45rem; border:0; padding:0; margin:0; min-width:0; }
+#import-modes legend { padding:0; margin-bottom:.45rem; font-size:.9rem; font-weight:650; }
 .check-row { display:flex; align-items:center; gap:.5rem; }
 .check-row input { width:1rem; height:1rem; margin:0; accent-color:var(--green); }
 .channel-picker { position:relative; }
@@ -104,12 +106,20 @@ a:hover { text-decoration-thickness:2px; }
         <ul id="channel-suggestions" class="channel-suggestions" role="listbox" aria-label="Kanalförslag" hidden></ul>
         <p id="suggestion-status" class="status" role="status"></p>
       </div>
-      <div class="settings">
-        <label>Senaste videor<input id="import-limit" name="limit" type="number" value="3" required min="1" max="100"></label>
-        <label>Undertextspråk<input name="languages" value="sv,en" maxlength="160" required></label>
+      <fieldset id="import-modes">
+        <legend>Videourval</legend>
+        <label class="check-row"><input id="import-all" type="radio" name="import_mode" value="all" checked> Alla videor</label>
+        <label class="check-row"><input id="import-recent" type="radio" name="import_mode" value="recent"> Senaste videor</label>
+        <label class="check-row"><input id="import-range" type="radio" name="import_mode" value="dates"> Datumintervall</label>
+      </fieldset>
+      <label id="import-limit-field" hidden>Antal senaste videor<input id="import-limit" name="limit" type="number"
+        value="3" required min="1" max="100" disabled></label>
+      <div id="import-date-fields" class="settings" hidden>
+        <label>Från och med<input id="import-date-from" name="date_from" type="date" required disabled></label>
+        <label>Till och med<input id="import-date-to" name="date_to" type="date" required disabled></label>
       </div>
-      <label class="check-row"><input id="import-all" type="checkbox" checked> Alla videor</label>
       <p id="import-video-count" class="status" role="status"></p>
+      <label>Undertextspråk<input name="languages" value="sv,en" maxlength="160" required></label>
       <div class="channel-picker category-picker">
         <label>Kategorier (valfritt)<input name="categories" placeholder="Till exempel AI, Teknik"
           autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false"
@@ -602,13 +612,19 @@ async function channelForImport(data) {
   const channel = await fullChannelCatalog(data.url.trim());
   return {...channel, ...settings};
 }
-function updateImportLimit() {
-  el("import-limit").disabled = importAll.checked;
+function updateImportSelection() {
+  const recent = el("import-recent").checked;
+  const dateRange = el("import-range").checked;
+  el("import-limit-field").hidden = !recent;
+  el("import-limit").disabled = !recent;
+  el("import-date-fields").hidden = !dateRange;
+  el("import-date-from").disabled = !dateRange;
+  el("import-date-to").disabled = !dateRange;
 }
 function lockImports(active) {
   importing = active;
   for (const control of el("import").elements) control.disabled = active;
-  if (!active) updateImportLimit();
+  if (!active) updateImportSelection();
   updateAction();
 }
 function renderChannelUpdate() {
@@ -657,12 +673,23 @@ function checkChannelUpdates(force = false) {
   });
 }
 async function importVideos(channel, statusId, categories = "") {
-  const result = {added: 0, skipped: 0, missing: 0, errors: [], rateLimit: null, lastImported: -1};
+  const result = {added: 0, skipped: 0, missing: 0, outsideRange: 0, unknownDate: 0,
+    errors: [], rateLimit: null, lastImported: -1};
+  const dateRange = channel.date_from ? {date_from: channel.date_from, date_to: channel.date_to} : {};
   for (const [index, video] of channel.videos.entries()) {
-    status(statusId, `Video ${index + 1} av ${channel.videos.length} · ${video.title}`);
+    const action = channel.date_from ? "Kontrollerar datum · Video" : "Video";
+    status(statusId, `${action} ${index + 1} av ${channel.videos.length} · ${video.title}`);
     try {
       const outcome = await api("video", {...video, channel:channel.channel,
-        channel_id:channel.channel_id, languages:channel.languages, categories});
+        channel_id:channel.channel_id, languages:channel.languages, categories, ...dateRange});
+      if (outcome.status === "outside_range") {
+        result.outsideRange++;
+        continue;
+      }
+      if (outcome.status === "date_unknown") {
+        result.unknownDate++;
+        continue;
+      }
       if (outcome.status === "missing") {
         result.missing++;
         continue;
@@ -685,6 +712,11 @@ async function importVideos(channel, statusId, categories = "") {
 function importMessage(result, videoCount) {
   if (!videoCount) return "Kanalens videolista var tom.";
   let message = `Nya: ${result.added}. Redan importerade: ${result.skipped}. Saknar undertext på språken: ${result.missing}.`;
+  if (result.outsideRange + result.unknownDate === videoCount) {
+    message = "Inga videor med känt publiceringsdatum matchade datumintervallet.";
+  }
+  if (result.outsideRange) message += ` Utanför datumintervallet: ${result.outsideRange}.`;
+  if (result.unknownDate) message += ` Saknar publiceringsdatum: ${result.unknownDate}.`;
   if (result.errors.length) message += ` Fel: ${result.errors.length}. ${result.errors[0].message}`;
   if (result.rateLimit) message = `Importen pausades vid ”${result.rateLimit.title}”. ${result.rateLimit.message} ${message}`;
   return message;
@@ -720,8 +752,8 @@ el("import-new-videos").addEventListener("click", async () => {
   }
 });
 
-importAll.addEventListener("change", () => {
-  updateImportLimit();
+el("import-modes").addEventListener("change", () => {
+  updateImportSelection();
   showVideoCount();
 });
 importUrl.addEventListener("input", (event) => {
@@ -729,13 +761,14 @@ importUrl.addEventListener("input", (event) => {
   if (event.inputType === "insertFromPaste") showVideoCount();
 });
 importUrl.addEventListener("change", showVideoCount);
-updateImportLimit();
+updateImportSelection();
 showVideoCount();
 el("import").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (importing) return;
   const data = Object.fromEntries(new FormData(event.currentTarget));
-  data.limit = importAll.checked ? null : Number(data.limit);
+  data.limit = data.import_mode === "recent" ? Number(data.limit) : null;
+  delete data.import_mode;
   closeImportSuggestions();
   lockImports(true);
   status("import-status", "Hämtar kanalens videolista …");
@@ -767,7 +800,7 @@ el("import").addEventListener("submit", async (event) => {
     status("import-status", error.message, true);
   } finally {
     lockImports(false);
-    if (channel && data.limit === null) showVideoCount();
+    if (channel && importAll.checked) showVideoCount();
     const scope = el("channel").value;
     if (result?.rateLimit && channel.channel_id === scope) {
       channelUpdate = {scope, message: "Importen pausades. Vänta innan du kontrollerar igen."};

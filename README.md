@@ -21,7 +21,7 @@ Om CUDA saknas använder appen ordsökning med SQLite FTS5. Du kan också välja
 yt-dlp installeras automatiskt när du startar appen med `uv run app.py`. För att uppdatera yt-dlp, kör `uv lock --upgrade-package yt-dlp` och starta om appen. Om yt-dlp ber om en JavaScript-motor, se [yt-dlp:s guide för JavaScript](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
 
 1. Ange en kanallänk eller ett `@kanalnamn`. När du skriver `@` följt av minst två tecken visar appen kanalförslag från YouTube.
-2. Välj hur många av de senaste videorna från fliken **Videor** du vill gå igenom, eller markera **Alla videor** för att gå igenom hela kanalens offentliga uppladdningar, inklusive Shorts och arkiverade livesändningar. Med **Alla videor** visas hur många videor som finns på kanalen, hur många av dem som redan är importerade och hur många som återstår. Siffrorna visas när du har valt ett kanalförslag eller lämnat länkfältet och videolistan har hämtats. Låt sidan vara öppen medan importen pågår.
+2. Välj **Senaste videor**, **Alla videor** eller **Datumintervall**. De två senare söker i kanalens offentliga uppladdningar, inklusive Shorts och arkiverade livesändningar. Med **Alla videor** visas hur många videor som finns på kanalen, hur många av dem som redan är importerade och hur många som återstår. Siffrorna visas när du har valt ett kanalförslag eller lämnat länkfältet och videolistan har hämtats. Låt sidan vara öppen medan importen pågår.
 3. Ange språkkoder i prioriteringsordning, till exempel `sv,en` eller `en-US,en`.
 4. Ange valfria kategorier, till exempel `AI, Teknik`, innan du importerar. Du får förslag från befintliga kategorier. Du kan också ange kategorier när du lägger till en undertextfil.
 5. Välj den importerade kanalen och ställ din fråga. Kanalväljaren grupperar kanalerna efter kategori. Fältet **Sök bland importerade kanaler** ger förslag från den lokala databasen när du skriver ett kanalnamn eller en kategori.
@@ -29,6 +29,8 @@ yt-dlp installeras automatiskt när du startar appen med `uv run app.py`. För a
 Under kanalväljaren visar appen hur många offentliga uppladdningar som är nyare än den senast publicerade videon du har importerat från kanalen. **Importera nyare videor** hämtar dem från äldst till nyast och använder undertextspråken från importformuläret. Med **Kontrollera igen** kan du uppdatera antalet.
 
 Importen väljer ett spår per video enligt din språkordning. Den använder manuella undertexter och automatiska undertexter på originalspråket. Videor utan ett sådant spår på de angivna språken hoppas över. En ny import hoppar över videor som redan finns.
+
+För **Datumintervall** anger du **Från och med** och **Till och med**. Båda dagarna ingår, och videons publiceringsdatum räknas i UTC. Appen hämtar undertexter först efter datumkontrollen och sparar kontrollerade datum för kommande importer. Första kontrollen kan ta tid på stora kanaler.
 
 Vid HTTP 429 pausar appen importen. Det som redan har importerats finns kvar. Vänta innan du försöker igen och börja gärna med en video. För en engelskspråkig kanal kan du ange `en`.
 
