@@ -153,7 +153,7 @@ def youtube_url(value, *, channel=False):
     return f"https://www.youtube.com/watch?v={candidate}"
 
 
-def run_ytdlp(args, timeout, *, stage):
+def run_ytdlp(args, timeout, *, stage, stop_at_archive=False):
     launcher = [sys.executable, "-m", "yt_dlp"]
     command = ["--ignore-config", "--no-progress", "--no-colors", "--encoding", "utf-8",
                "--sleep-requests", "1",
@@ -172,6 +172,8 @@ def run_ytdlp(args, timeout, *, stage):
     diagnostics = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", result.stderr)
     if re.search(r"\bHTTP(?: Error)? 429\b", diagnostics):
         raise YouTubeRateLimit(stage)
+    if stop_at_archive and result.returncode == 101:
+        return result.stdout
     if result.returncode:
         lines = [line.strip() for line in diagnostics.splitlines() if line.strip()]
         detail = next((line for line in reversed(lines) if line.startswith("ERROR:")),
@@ -184,6 +186,8 @@ def run_ytdlp(args, timeout, *, stage):
         elif not lines:
             message += " yt-dlp lämnade inget felmeddelande."
         raise UserError(message)
+    if stop_at_archive:
+        raise UserError("Hittade ingen importerad video bland kanalens offentliga uppladdningar att jämföra med.")
     return result.stdout
 
 
@@ -462,6 +466,39 @@ def imported_video_ids(scope):
     with database() as db:
         return [row["video_id"] for row in db.execute(
             "SELECT video_id FROM videos WHERE channel_id=?", (scope,))]
+
+
+def channel_updates(data):
+    scope = data["channel_id"]
+    if not isinstance(scope, str) or not CHANNEL_ID.fullmatch(scope):
+        raise UserError("Välj en importerad YouTube-kanal.")
+    imported = set(imported_video_ids(scope))
+    if not imported:
+        raise UserError("Importera först en video från kanalen.")
+
+    # Unlike a channel's separate tabs, the uploads playlist has a single chronological order.
+    playlist_url = "https://www.youtube.com/playlist?list=UU" + scope[2:]
+    with tempfile.TemporaryDirectory() as folder:
+        archive = Path(folder) / "imported.txt"
+        archive.write_text("".join(f"youtube {video_id}\n" for video_id in sorted(imported)
+                                   if VIDEO_ID.fullmatch(video_id)), encoding="utf-8")
+        output = run_ytdlp(["--flat-playlist", "--lazy-playlist", "--dump-json", "--break-on-existing",
+                           "--download-archive", str(archive),
+                           "--compat-options", "no-youtube-unavailable-videos", "--", playlist_url],
+                          45, stage="Kontroll av nyare videor", stop_at_archive=True)
+    videos = {}
+    for line in output.splitlines():
+        if not line.strip():
+            continue
+        entry = json.loads(line)
+        video_id = entry.get("id") or ""
+        if video_id in imported:
+            break
+        if not VIDEO_ID.fullmatch(video_id) or entry.get("live_status") in {"is_live", "is_upcoming"}:
+            continue
+        videos.setdefault(video_id, {"video_id": video_id, "title": entry.get("title") or video_id})
+    # Start with the oldest candidate so a paused import can resume from the new boundary.
+    return {"videos": list(reversed(videos.values()))}
 
 
 def update_channel_categories(data):
@@ -768,6 +805,7 @@ def ask(data):
 ROUTES = {"/api/channel": list_channel, "/api/video": import_video,
           "/api/manual": manual_import, "/api/ask": ask,
           "/api/import-options": import_options,
+          "/api/channel-updates": channel_updates,
           "/api/channel-categories": update_channel_categories,
           "/api/channel-suggestions": suggest_channels, "/api/channel-summary": update_channel_summary}
 

@@ -48,6 +48,10 @@ button:disabled { opacity:.62; cursor:default; }
 .search-modes { margin-top:1.15rem; }
 .search-modes [aria-pressed="true"] { background:var(--green); color:#fff; border-color:var(--green); }
 #single-channel-fields { display:grid; gap:.85rem; }
+#channel-updates { padding:.65rem .75rem; background:#fffef9; border:1px solid var(--line); border-radius:.5rem; }
+#channel-updates .status:first-child { margin-top:0; }
+#channel-updates .actions { margin-top:.5rem; }
+#channel-updates button { padding:.4rem .6rem; font-size:.88rem; }
 #advanced-picker { border:0; padding:0; margin:0; min-width:0; }
 #advanced-picker legend { padding:0; margin-bottom:.55rem; font-weight:650; }
 .channel-checklist { max-height:13rem; overflow:auto; margin-top:.55rem; border:1px solid var(--line);
@@ -152,6 +156,14 @@ a:hover { text-decoration-thickness:2px; }
     <form id="ask">
       <div id="single-channel-fields">
         <label>Kanal<select name="channel_id" id="channel" required></select></label>
+        <div id="channel-updates" hidden>
+          <p id="channel-update-status" class="status" role="status"></p>
+          <div class="actions">
+            <button type="button" class="secondary" id="check-channel-updates">Kontrollera igen</button>
+            <button type="button" id="import-new-videos" hidden>Importera nyare videor</button>
+          </div>
+          <p id="channel-update-progress" class="status" role="status"></p>
+        </div>
         <a id="open-channel" hidden>Öppna kanalsidan</a>
       </div>
       <fieldset id="advanced-picker" hidden disabled>
@@ -216,6 +228,11 @@ let answerModel = "";
 let semantic = false;
 let asking = false;
 let advanced = false;
+let importing = false;
+let importingUpdates = false;
+let channelUpdate;
+let updateQueue = Promise.resolve();
+let updatesPausedUntil = 0;
 let channelCatalog = [];
 const selectedChannels = new Set();
 const channelSort = new Intl.Collator("sv", {sensitivity: "base", numeric: true});
@@ -241,17 +258,17 @@ function updateAction() {
     : semantic ? "Lokal sökning med Qwen" : "Sökning i undertexter";
   el("single-channel-search").hidden = advanced;
   el("single-channel-fields").hidden = advanced;
-  el("channel").disabled = asking || advanced;
+  el("channel").disabled = asking || advanced || importingUpdates;
   el("advanced-picker").hidden = !advanced;
   el("advanced-picker").disabled = asking || !advanced;
   el("simple-search").setAttribute("aria-pressed", String(!advanced));
   el("advanced-search").setAttribute("aria-pressed", String(advanced));
-  el("simple-search").disabled = asking;
-  el("advanced-search").disabled = asking;
+  el("simple-search").disabled = asking || importingUpdates;
+  el("advanced-search").disabled = asking || importingUpdates;
   el("submit-question").textContent = advanced ? (ai ? "Fråga valda kanaler" : "Sök i valda kanaler")
     : canAnswer ? "Fråga kanalen" : "Sök i kanalen";
   el("submit-question").disabled = asking || !ready;
-  el("find-channel").disabled = asking || advanced || !channelCatalog.length;
+  el("find-channel").disabled = asking || advanced || importingUpdates || !channelCatalog.length;
   el("open-channel").hidden = !channel;
   if (channel) el("open-channel").href = "/kanal/" + encodeURIComponent(channel);
   if (advanced) {
@@ -259,6 +276,7 @@ function updateAction() {
     status("advanced-selection", names.length ? `Valda kanaler (${names.length}) · ${names.join(", ")}`
       : "Inga kanaler valda.");
   }
+  renderChannelUpdate();
 }
 function channelGroups(channels) {
   const grouped = new Map();
@@ -280,7 +298,7 @@ function channelGroups(channels) {
     return group;
   });
 }
-async function refresh(preferred = el("channel").value) {
+async function refresh(preferred = el("channel").value, forceUpdates = false) {
   const state = await api("status");
   ai = state.ai;
   answerModel = state.answer_model === "gpt-6.1-terra" ? "GPT-6.1 Terra" : state.answer_model;
@@ -291,6 +309,7 @@ async function refresh(preferred = el("channel").value) {
   if (channelCatalog.some((channel) => channel.id === preferred)) el("channel").value = preferred;
   if (advanced) renderAdvancedChannels();
   updateAction();
+  checkChannelUpdates(forceUpdates);
 }
 function clearAnswer() {
   el("result").replaceChildren();
@@ -299,6 +318,7 @@ function clearAnswer() {
 el("channel").addEventListener("change", () => {
   clearAnswer();
   updateAction();
+  checkChannelUpdates();
 });
 
 function autocomplete(input, {lookup, choose, delay = 0, selectFirst = false, feedback, suggestOnFocus = false}) {
@@ -512,7 +532,7 @@ function renderAdvancedChannels() {
   }
 }
 function setSearchMode(next) {
-  if (advanced === next || asking) return;
+  if (advanced === next || asking || importingUpdates) return;
   advanced = next;
   closeLocalSuggestions();
   if (advanced) {
@@ -522,6 +542,7 @@ function setSearchMode(next) {
   }
   clearAnswer();
   updateAction();
+  checkChannelUpdates();
 }
 el("simple-search").addEventListener("click", () => setSearchMode(false));
 el("advanced-search").addEventListener("click", () => setSearchMode(true));
@@ -584,6 +605,121 @@ async function channelForImport(data) {
 function updateImportLimit() {
   el("import-limit").disabled = importAll.checked;
 }
+function lockImports(active) {
+  importing = active;
+  for (const control of el("import").elements) control.disabled = active;
+  if (!active) updateImportLimit();
+  updateAction();
+}
+function renderChannelUpdate() {
+  const scope = el("channel").value;
+  const eligible = !advanced && /^UC[A-Za-z0-9_-]{22}$/.test(scope);
+  el("channel-updates").hidden = !eligible;
+  if (!eligible) return;
+  const state = channelUpdate?.scope === scope ? channelUpdate : undefined;
+  status("channel-update-status", state?.message ?? "", Boolean(state?.error));
+  status("channel-update-progress", state?.progress ?? "", Boolean(state?.progressError));
+  el("check-channel-updates").disabled = importing || Boolean(state?.checking);
+  el("import-new-videos").hidden = !state?.videos?.length;
+  el("import-new-videos").disabled = importing || asking;
+}
+function channelUpdateMessage(count) {
+  if (!count) return "Inga nyare videor att importera.";
+  return count === 1 ? "1 nyare video att importera." : `${videoNumber.format(count)} nyare videor att importera.`;
+}
+function checkChannelUpdates(force = false) {
+  const scope = el("channel").value;
+  if (advanced || importing || !/^UC[A-Za-z0-9_-]{22}$/.test(scope)) return;
+  if (!force && channelUpdate?.scope === scope) return;
+  const state = {scope, checking: true, message: "Kontrollerar om kanalen har nyare videor …"};
+  channelUpdate = state;
+  renderChannelUpdate();
+  updateQueue = updateQueue.then(async () => {
+    if (channelUpdate !== state) return;
+    if (advanced || importing || el("channel").value !== scope) {
+      channelUpdate = undefined;
+      renderChannelUpdate();
+      return;
+    }
+    try {
+      if (Date.now() < updatesPausedUntil) throw new Error("YouTube begränsade anropen. Vänta innan du kontrollerar igen.");
+      const result = await api("channel-updates", {channel_id: scope});
+      state.videos = result.videos;
+      state.message = channelUpdateMessage(result.videos.length);
+    } catch (error) {
+      if (error.status === 429) updatesPausedUntil = Date.now() + 60_000;
+      state.message = error.message;
+      state.error = true;
+    } finally {
+      state.checking = false;
+      renderChannelUpdate();
+    }
+  });
+}
+async function importVideos(channel, statusId, categories = "") {
+  const result = {added: 0, skipped: 0, missing: 0, errors: [], rateLimit: null, lastImported: -1};
+  for (const [index, video] of channel.videos.entries()) {
+    status(statusId, `Video ${index + 1} av ${channel.videos.length} · ${video.title}`);
+    try {
+      const outcome = await api("video", {...video, channel:channel.channel,
+        channel_id:channel.channel_id, languages:channel.languages, categories});
+      if (outcome.status === "missing") {
+        result.missing++;
+        continue;
+      }
+      if (outcome.status === "added") result.added++;
+      if (outcome.status === "exists") result.skipped++;
+      categories = "";
+      result.lastImported = index;
+    } catch (error) {
+      if (error.status === 429) {
+        result.rateLimit = {title:video.title, message:error.message};
+        updatesPausedUntil = Date.now() + 60_000;
+        break;
+      }
+      result.errors.push({title:video.title, message:error.message});
+    }
+  }
+  return result;
+}
+function importMessage(result, videoCount) {
+  if (!videoCount) return "Kanalens videolista var tom.";
+  let message = `Nya: ${result.added}. Redan importerade: ${result.skipped}. Saknar undertext på språken: ${result.missing}.`;
+  if (result.errors.length) message += ` Fel: ${result.errors.length}. ${result.errors[0].message}`;
+  if (result.rateLimit) message = `Importen pausades vid ”${result.rateLimit.title}”. ${result.rateLimit.message} ${message}`;
+  return message;
+}
+
+el("check-channel-updates").addEventListener("click", () => checkChannelUpdates(true));
+el("import-new-videos").addEventListener("click", async () => {
+  const state = channelUpdate;
+  if (importing || asking || state?.scope !== el("channel").value || !state.videos?.length) return;
+  const channel = channelCatalog.find((item) => item.id === state.scope);
+  const languages = el("import").elements.namedItem("languages").value;
+  importingUpdates = true;
+  lockImports(true);
+  state.progress = "Förbereder importen …";
+  state.progressError = false;
+  renderChannelUpdate();
+  try {
+    const settings = await api("import-options", {languages});
+    const batch = {channel_id: state.scope, channel: channel.name, videos: state.videos, ...settings};
+    const result = await importVideos(batch, "channel-update-progress");
+    state.videos = batch.videos.slice(result.lastImported + 1);
+    state.message = channelUpdateMessage(state.videos.length);
+    state.progress = importMessage(result, batch.videos.length);
+    state.progressError = Boolean(result.rateLimit || result.errors.length);
+    await refresh(state.scope);
+    if (fullCatalog?.url === importUrl.value.trim()) showVideoCount();
+  } catch (error) {
+    state.progress = error.message;
+    state.progressError = true;
+  } finally {
+    importingUpdates = false;
+    lockImports(false);
+  }
+});
+
 importAll.addEventListener("change", () => {
   updateImportLimit();
   showVideoCount();
@@ -597,47 +733,25 @@ updateImportLimit();
 showVideoCount();
 el("import").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (importing) return;
   const data = Object.fromEntries(new FormData(event.currentTarget));
   data.limit = importAll.checked ? null : Number(data.limit);
   closeImportSuggestions();
-  const controls = [...event.currentTarget.elements];
-  controls.forEach((control) => control.disabled = true);
+  lockImports(true);
   status("import-status", "Hämtar kanalens videolista …");
   el("import-errors").hidden = true;
   el("import-errors").open = false;
   el("import-error-list").replaceChildren();
-  let skipped = 0, missing = 0, added = 0;
-  let categories = data.categories;
   let channel;
-  const errors = [];
-  let rateLimit = null;
+  let result;
   try {
     channel = await channelForImport(data);
-    for (const [index, video] of channel.videos.entries()) {
-      status("import-status", `Video ${index + 1} av ${channel.videos.length} · ${video.title}`);
-      try {
-        const outcome = await api("video", {...video, channel:channel.channel,
-          channel_id:channel.channel_id, languages:channel.languages, categories});
-        if (outcome.status === "added") added++;
-        if (outcome.status === "exists") skipped++;
-        if (outcome.status === "missing") missing++;
-        else categories = "";
-      } catch (error) {
-        if (error.status === 429) {
-          rateLimit = {title:video.title, message:error.message};
-          break;
-        }
-        errors.push({title:video.title, message:error.message});
-      }
-    }
+    result = await importVideos(channel, "import-status", data.categories);
     const originalScope = el("channel").value;
     await refresh(channel.channel_id);
     if (!advanced && originalScope !== el("channel").value) clearAnswer();
-    let message = `Nya: ${added}. Redan importerade: ${skipped}. Saknar undertext på språken: ${missing}.`;
-    if (!channel.videos.length) message = "Kanalens videolista var tom.";
-    if (errors.length) {
-      message += ` Fel: ${errors.length}. ${errors[0].message}`;
-      for (const error of errors) {
+    if (result.errors.length) {
+      for (const error of result.errors) {
         const row = document.createElement("li");
         const title = document.createElement("strong");
         const detail = document.createElement("p");
@@ -648,14 +762,19 @@ el("import").addEventListener("submit", async (event) => {
       }
       el("import-errors").hidden = false;
     }
-    if (rateLimit) message = `Importen pausades vid ”${rateLimit.title}”. ${rateLimit.message} ${message}`;
-    status("import-status", message, Boolean(rateLimit || errors.length));
+    status("import-status", importMessage(result, channel.videos.length), Boolean(result.rateLimit || result.errors.length));
   } catch (error) {
     status("import-status", error.message, true);
   } finally {
-    controls.forEach((control) => control.disabled = false);
-    updateImportLimit();
+    lockImports(false);
     if (channel && data.limit === null) showVideoCount();
+    const scope = el("channel").value;
+    if (result?.rateLimit && channel.channel_id === scope) {
+      channelUpdate = {scope, message: "Importen pausades. Vänta innan du kontrollerar igen."};
+      renderChannelUpdate();
+    } else {
+      checkChannelUpdates(channel?.channel_id === scope);
+    }
   }
 });
 el("manual").addEventListener("submit", async (event) => {
@@ -669,7 +788,7 @@ el("manual").addEventListener("submit", async (event) => {
       throw new Error("Välj en SRT- eller VTT-fil på högst 2 MB.");
     }
     const imported = await api("manual", {...fields, caption:await file.text()});
-    await refresh(imported.channel_id);
+    await refresh(imported.channel_id, true);
     if (fullCatalog?.url === importUrl.value.trim()) showVideoCount();
     if (!advanced) clearAnswer();
     form.reset();

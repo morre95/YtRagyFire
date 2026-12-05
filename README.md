@@ -26,6 +26,8 @@ yt-dlp installeras automatiskt när du startar appen med `uv run app.py`. För a
 4. Ange valfria kategorier, till exempel `AI, Teknik`, innan du importerar. Du får förslag från befintliga kategorier. Du kan också ange kategorier när du lägger till en undertextfil.
 5. Välj den importerade kanalen och ställ din fråga. Kanalväljaren grupperar kanalerna efter kategori. Fältet **Sök bland importerade kanaler** ger förslag från den lokala databasen när du skriver ett kanalnamn eller en kategori.
 
+Under kanalväljaren visar appen hur många offentliga uppladdningar som är nyare än den senast publicerade videon du har importerat från kanalen. **Importera nyare videor** hämtar dem från äldst till nyast och använder undertextspråken från importformuläret. Med **Kontrollera igen** kan du uppdatera antalet.
+
 Importen väljer ett spår per video enligt din språkordning. Den använder manuella undertexter och automatiska undertexter på originalspråket. Videor utan ett sådant spår på de angivna språken hoppas över. En ny import hoppar över videor som redan finns.
 
 Vid HTTP 429 pausar appen importen. Det som redan har importerats finns kvar. Vänta innan du försöker igen och börja gärna med en video. För en engelskspråkig kanal kan du ange `en`.
