@@ -45,6 +45,20 @@ button { border:1px solid transparent; border-radius:.47rem; background:var(--gr
 button.secondary { color:var(--green); background:transparent; border-color:#a1ae96; }
 button:disabled { opacity:.62; cursor:default; }
 .actions { display:flex; flex-wrap:wrap; gap:.6rem; }
+.search-modes { margin-top:1.15rem; }
+.search-modes [aria-pressed="true"] { background:var(--green); color:#fff; border-color:var(--green); }
+#single-channel-fields { display:grid; gap:.85rem; }
+#advanced-picker { border:0; padding:0; margin:0; min-width:0; }
+#advanced-picker legend { padding:0; margin-bottom:.55rem; font-weight:650; }
+.channel-checklist { max-height:13rem; overflow:auto; margin-top:.55rem; border:1px solid var(--line);
+  border-radius:.5rem; background:#fffef9; }
+.channel-checklist .check-row { padding:.55rem .7rem; cursor:pointer; }
+.channel-checklist .check-row + .check-row { border-top:1px solid var(--line); }
+.channel-checklist .check-row:hover { background:#f3f6ea; }
+.channel-checklist .check-row span { display:grid; gap:.05rem; overflow-wrap:anywhere; }
+.channel-checklist small { color:var(--muted); font-weight:400; }
+.channel-checklist .status { margin:.55rem .7rem; }
+#advanced-selection { overflow-wrap:anywhere; }
 button:not(:disabled):hover { filter:brightness(.91); }
 :focus-visible { outline:3px solid #618434; outline-offset:3px; }
 summary { color:var(--green); cursor:pointer; font-weight:650; }
@@ -61,6 +75,7 @@ details { margin-top:1.15rem; padding-top:.95rem; border-top:1px solid var(--lin
 .sources { padding:0; list-style:none; display:grid; gap:.6rem; margin:.9rem 0 0; }
 .sources li { background:#fffef9; padding:.72rem .9rem; border-radius:.5rem; border:1px solid #d5ddc8; overflow-wrap:anywhere; }
 .sources p { margin-top:.35rem; color:var(--muted); font-size:.92rem; }
+.sources .source-channel { font-size:.83rem; font-weight:650; }
 a { color:#185440; }
 a:hover { text-decoration-thickness:2px; }
 @media (max-width:740px) { .layout { grid-template-columns:1fr; } }
@@ -123,15 +138,27 @@ a:hover { text-decoration-thickness:2px; }
   </section>
   <section class="panel questions" aria-labelledby="ask-title">
     <h2 id="ask-title">Ställ en fråga</h2>
-    <div class="channel-picker channel-search">
+    <div class="actions search-modes" role="group" aria-label="Sökläge">
+      <button id="simple-search" type="button" class="secondary" aria-pressed="true">En kanal</button>
+      <button id="advanced-search" type="button" class="secondary" aria-pressed="false">Avancerad sökning</button>
+    </div>
+    <div id="single-channel-search" class="channel-picker channel-search">
       <label>Sök bland importerade kanaler<input id="find-channel" type="search"
         placeholder="Kanalnamn eller kategori" autocomplete="off" role="combobox" disabled
         aria-autocomplete="list" aria-expanded="false" aria-controls="local-channel-suggestions"></label>
       <ul id="local-channel-suggestions" class="channel-suggestions" role="listbox" aria-label="Importerade kanaler" hidden></ul>
     </div>
     <form id="ask">
-      <label>Kanal<select name="channel_id" id="channel" required></select></label>
-      <a id="open-channel" hidden>Öppna kanalsidan</a>
+      <div id="single-channel-fields">
+        <label>Kanal<select name="channel_id" id="channel" required></select></label>
+        <a id="open-channel" hidden>Öppna kanalsidan</a>
+      </div>
+      <fieldset id="advanced-picker" hidden disabled>
+        <legend>Välj minst två kanaler</legend>
+        <label>Filtrera kanaler<input id="advanced-filter" type="search" placeholder="Kanalnamn eller kategori"></label>
+        <div id="advanced-channels" class="channel-checklist"></div>
+        <p id="advanced-selection" class="status" aria-live="polite"></p>
+      </fieldset>
       <label>Din fråga<textarea name="question" id="question" maxlength="1200" required placeholder="Vad säger kanalen om …?"></textarea></label>
       <div><button id="submit-question" disabled>Sök i kanalen</button></div>
     </form>
@@ -187,7 +214,9 @@ let ai = false;
 let answerModel = "";
 let semantic = false;
 let asking = false;
+let advanced = false;
 let channelCatalog = [];
+const selectedChannels = new Set();
 const channelSort = new Intl.Collator("sv", {sensitivity: "base", numeric: true});
 function status(id, message, error = false) {
   el(id).textContent = message;
@@ -204,15 +233,31 @@ async function api(path, body) {
 }
 function updateAction() {
   const channel = el("channel").value;
-  const canAnswer = ai && channel;
+  const ready = advanced ? selectedChannels.size >= 2 : Boolean(channel);
+  const canAnswer = ai && ready;
   const answerMode = answerModel ? `Svar med ${answerModel}` : "AI-svar och källor";
   el("mode").textContent = canAnswer ? answerMode
     : semantic ? "Lokal sökning med Qwen" : "Sökning i undertexter";
-  el("submit-question").textContent = canAnswer ? "Fråga kanalen" : "Sök i kanalen";
-  el("submit-question").disabled = asking || !channel;
-  el("find-channel").disabled = asking || !channelCatalog.length;
+  el("single-channel-search").hidden = advanced;
+  el("single-channel-fields").hidden = advanced;
+  el("channel").disabled = asking || advanced;
+  el("advanced-picker").hidden = !advanced;
+  el("advanced-picker").disabled = asking || !advanced;
+  el("simple-search").setAttribute("aria-pressed", String(!advanced));
+  el("advanced-search").setAttribute("aria-pressed", String(advanced));
+  el("simple-search").disabled = asking;
+  el("advanced-search").disabled = asking;
+  el("submit-question").textContent = advanced ? (ai ? "Fråga valda kanaler" : "Sök i valda kanaler")
+    : canAnswer ? "Fråga kanalen" : "Sök i kanalen";
+  el("submit-question").disabled = asking || !ready;
+  el("find-channel").disabled = asking || advanced || !channelCatalog.length;
   el("open-channel").hidden = !channel;
   if (channel) el("open-channel").href = "/kanal/" + encodeURIComponent(channel);
+  if (advanced) {
+    const names = channelCatalog.filter((item) => selectedChannels.has(item.id)).map((item) => item.name);
+    status("advanced-selection", names.length ? `Valda kanaler (${names.length}) · ${names.join(", ")}`
+      : "Inga kanaler valda.");
+  }
 }
 function channelGroups(channels) {
   const grouped = new Map();
@@ -243,6 +288,7 @@ async function refresh(preferred = el("channel").value) {
   const choices = channelGroups(channelCatalog);
   el("channel").replaceChildren(...(choices.length ? choices : [new Option("Importera en kanal", "")]));
   if (channelCatalog.some((channel) => channel.id === preferred)) el("channel").value = preferred;
+  if (advanced) renderAdvancedChannels();
   updateAction();
 }
 function clearAnswer() {
@@ -410,27 +456,81 @@ for (const input of document.querySelectorAll("[name=categories], #category-inpu
 }
 
 const findChannel = el("find-channel");
+function matchingChannels(text) {
+  const query = searchable(text.trim());
+  const words = query.split(/\s+/).filter(Boolean);
+  return channelCatalog.map((channel) => {
+    const detail = (channel.categories ?? []).join(", ");
+    const name = searchable(channel.name);
+    const searchableChannel = `${name} ${searchable(detail)}`;
+    return {id: channel.id, name: channel.name, detail,
+      match: words.every((word) => searchableChannel.includes(word)), prefix: name.startsWith(query)};
+  }).filter((channel) => channel.match)
+    .sort((a, b) => Number(b.prefix) - Number(a.prefix) || channelSort.compare(a.name, b.name));
+}
 const closeLocalSuggestions = autocomplete(findChannel, {
   selectFirst: true,
-  lookup(text) {
-    const query = searchable(text);
-    const words = query.split(/\s+/).filter(Boolean);
-    if (!words.length) return [];
-    return channelCatalog.map((channel) => {
-      const detail = (channel.categories ?? []).join(", ");
-      const name = searchable(channel.name);
-      const searchableChannel = `${name} ${searchable(detail)}`;
-      return {id: channel.id, name: channel.name, detail,
-        match: words.every((word) => searchableChannel.includes(word)),
-        prefix: name.startsWith(query)};
-    }).filter((channel) => channel.match)
-      .sort((a, b) => Number(b.prefix) - Number(a.prefix) || channelSort.compare(a.name, b.name)).slice(0, 8);
-  },
+  lookup: (text) => matchingChannels(text).slice(0, 8),
   choose(channel) {
     findChannel.value = channel.name;
     el("channel").value = channel.id;
     el("channel").dispatchEvent(new Event("change"));
   },
+});
+
+function renderAdvancedChannels() {
+  const matches = matchingChannels(el("advanced-filter").value);
+  const list = el("advanced-channels");
+  list.replaceChildren();
+  if (!matches.length) {
+    const empty = document.createElement("p");
+    empty.className = "status";
+    empty.textContent = channelCatalog.length ? "Inga kanaler matchar filtret." : "Importera minst två kanaler för att söka här.";
+    list.append(empty);
+    return;
+  }
+  for (const channel of matches) {
+    const wrapper = document.createElement("label");
+    wrapper.className = "check-row";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.value = channel.id;
+    checkbox.checked = selectedChannels.has(channel.id);
+    const name = document.createElement("span");
+    name.textContent = channel.name;
+    if (channel.detail) {
+      const categories = document.createElement("small");
+      categories.textContent = channel.detail;
+      name.append(categories);
+    }
+    wrapper.append(checkbox, name);
+    list.append(wrapper);
+  }
+}
+function setSearchMode(next) {
+  if (advanced === next || asking) return;
+  advanced = next;
+  closeLocalSuggestions();
+  if (advanced) {
+    const current = el("channel").value;
+    if (!selectedChannels.size && current) selectedChannels.add(current);
+    renderAdvancedChannels();
+  }
+  clearAnswer();
+  updateAction();
+}
+el("simple-search").addEventListener("click", () => setSearchMode(false));
+el("advanced-search").addEventListener("click", () => setSearchMode(true));
+el("advanced-filter").addEventListener("input", renderAdvancedChannels);
+el("advanced-filter").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") event.preventDefault();
+});
+el("advanced-channels").addEventListener("change", (event) => {
+  const checkbox = event.target;
+  if (checkbox.checked) selectedChannels.add(checkbox.value);
+  else selectedChannels.delete(checkbox.value);
+  clearAnswer();
+  updateAction();
 });
 
 function updateImportLimit() {
@@ -474,7 +574,7 @@ el("import").addEventListener("submit", async (event) => {
     }
     const originalScope = el("channel").value;
     await refresh(channel.channel_id);
-    if (originalScope !== el("channel").value) clearAnswer();
+    if (!advanced && originalScope !== el("channel").value) clearAnswer();
     let message = `Nya: ${added}. Redan importerade: ${skipped}. Saknar undertext på språken: ${missing}.`;
     if (!channel.videos.length) message = "Kanalens videolista var tom.";
     if (errors.length) {
@@ -511,7 +611,7 @@ el("manual").addEventListener("submit", async (event) => {
     }
     const imported = await api("manual", {...fields, caption:await file.text()});
     await refresh(imported.channel_id);
-    clearAnswer();
+    if (!advanced) clearAnswer();
     form.reset();
     status("manual-status", "Undertexten har sparats.");
   } catch (error) {
@@ -557,17 +657,33 @@ function render(result) {
     }
     const excerpt = document.createElement("p");
     excerpt.textContent = source.text;
-    row.append(label, excerpt);
+    row.append(label);
+    if (advanced && source.channel) {
+      const channel = document.createElement("p");
+      channel.className = "source-channel";
+      channel.textContent = source.channel;
+      row.append(channel);
+    }
+    row.append(excerpt);
     list.append(row);
   }
   el("result").append(list);
+  if (result.channels_without_matches?.length) {
+    const missing = document.createElement("p");
+    missing.className = "status";
+    missing.textContent = `Inga matchande utdrag från ${result.channels_without_matches.join(", ")}.`;
+    el("result").append(missing);
+  }
 }
 el("ask").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (el("submit-question").disabled) return;
   const data = Object.fromEntries(new FormData(event.currentTarget));
   const select = el("channel");
+  const multiple = advanced;
+  if (multiple) data.channel_ids = [...selectedChannels];
+  const stillCurrent = () => multiple || select.value === data.channel_id;
   asking = true;
-  select.disabled = true;
   closeLocalSuggestions();
   updateAction();
   el("result").replaceChildren();
@@ -576,15 +692,14 @@ el("ask").addEventListener("submit", async (event) => {
     : semantic ? "Söker lokalt med Qwen …" : "Söker i undertexterna …");
   try {
     const result = await api("ask", data);
-    if (select.value === data.channel_id) {
+    if (stillCurrent()) {
       status("ask-status", "");
       render(result);
     }
   } catch (error) {
-    if (select.value === data.channel_id) status("ask-status", error.message, true);
+    if (stillCurrent()) status("ask-status", error.message, true);
   } finally {
     asking = false;
-    select.disabled = false;
     updateAction();
   }
 });

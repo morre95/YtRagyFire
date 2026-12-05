@@ -1,6 +1,6 @@
 # Kanalsök
 
-En lokal webbapp för att ställa frågor om YouTube-kanaler. Välj en importerad kanal och få fram undertextutdrag med länkar till rätt tidpunkt. Qwen hittar relevanta utdrag lokalt. Med en OpenAI API-nyckel kan appen också skriva ett svar med numrerade källhänvisningar.
+En lokal webbapp för att ställa frågor om YouTube-kanaler. Sök i en eller flera importerade kanaler och få fram undertextutdrag med länkar till rätt tidpunkt. Qwen hittar relevanta utdrag lokalt. Med en OpenAI API-nyckel kan appen också skriva ett svar med numrerade källhänvisningar.
 
 ## Starta
 
@@ -42,6 +42,10 @@ Använd **Redigera** för att ändra texten eller **Generera ny sammanfattning**
 
 Under **Kategorier** kan du lägga till, byta eller ta bort kanalens kategorier. Fältet föreslår kategorier som används i den lokala databasen och tar även emot nya namn. Skriv flera namn med kommatecken mellan dem. Kanaler utan kategori visas under **Utan kategori**.
 
+## Fråga flera kanaler
+
+Öppna **Avancerad sökning** under **Ställ en fråga**, markera minst två kanaler och skriv din fråga. Du kan filtrera listan på kanalnamn eller kategori medan du väljer. Appen visar upp till tre undertextutdrag per kanal med kanalnamn och tidslänk. Med AI-svar aktiverat får du ett gemensamt svar som anger vilka kanaler uppgifterna kommer från.
+
 ## Aktivera AI-svar
 
 Om `OPENAI_API_KEY` redan finns i terminalens miljö räcker det att starta appen med `uv run app.py`. Annars kan du läsa in nyckeln utan att visa den med följande kommandon i bash.
@@ -52,7 +56,7 @@ export OPENAI_API_KEY
 uv run app.py
 ```
 
-I PowerShell 7 kan du använda `$env:OPENAI_API_KEY = Read-Host "OpenAI API-nyckel" -MaskInput` före start. Standardmodellen för svar är `gpt-6.1-terra`. Du kan ändra den via `OPENAI_MODEL`. När du ställer en fråga skickar appen frågan och upp till sex relevanta undertextutdrag till OpenAI för att skriva svaret. API-anrop debiteras av OpenAI.
+I PowerShell 7 kan du använda `$env:OPENAI_API_KEY = Read-Host "OpenAI API-nyckel" -MaskInput` före start. Standardmodellen för svar är `gpt-6.1-terra`. Du kan ändra den via `OPENAI_MODEL`. När du ställer en fråga skickar appen frågan och de valda undertextutdragen till OpenAI för att skriva svaret. Enkel sökning skickar upp till sex utdrag. Avancerad sökning skickar upp till tre per vald kanal. API-anrop debiteras av OpenAI.
 
 ## Så fungerar sökningen
 
