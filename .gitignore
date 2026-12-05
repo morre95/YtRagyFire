@@ -62,6 +62,12 @@ local_settings.py
 db.sqlite3
 db.sqlite3-journal
 
+# Kanalsök local database
+/kanalsok.sqlite3
+/kanalsok.sqlite3-journal
+/kanalsok.sqlite3-shm
+/kanalsok.sqlite3-wal
+
 # Flask stuff:
 instance/
 .webassets-cache

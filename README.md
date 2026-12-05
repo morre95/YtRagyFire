@@ -20,8 +20,8 @@ Om CUDA saknas använder appen ordsökning med SQLite FTS5. Du kan också välja
 
 yt-dlp installeras automatiskt när du startar appen med `uv run app.py`. För att uppdatera yt-dlp, kör `uv lock --upgrade-package yt-dlp` och starta om appen. Om yt-dlp ber om en JavaScript-motor, se [yt-dlp:s guide för JavaScript](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
 
-1. Ange en kanallänk eller ett `@kanalnamn`.
-2. Välj hur många av de senaste videorna från kanalens flik **Videor** du vill gå igenom. Börja gärna med en till tre.
+1. Ange en kanallänk eller ett `@kanalnamn`. När du skriver `@` följt av minst två tecken visar appen kanalförslag från YouTube.
+2. Välj hur många av de senaste videorna från fliken **Videor** du vill gå igenom, eller markera **Alla videor** för att gå igenom hela kanalens offentliga uppladdningar, inklusive Shorts och arkiverade livesändningar. Låt sidan vara öppen medan importen pågår.
 3. Ange språkkoder i prioriteringsordning, till exempel `sv,en` eller `en-US,en`.
 4. Välj den importerade kanalen och ställ din fråga.
 
@@ -32,6 +32,12 @@ Vid HTTP 429 pausar appen importen. Det som redan har importerats finns kvar. V�
 Om en enskild video misslyckas kan du öppna **Importfel per video** för att se vilket steg som gick fel och vilket felmeddelande yt-dlp gav.
 
 Du kan också lägga in en egen SRT- eller VTT-fil via **Lägg till en undertextfil**. Ange kanalens `UC…`-ID för att lägga en manuell import i samma index som en befintlig automatisk import.
+
+## Kanalsidor
+
+Välj en importerad kanal och klicka på **Öppna kanalsidan**. Vid första besöket använder appen ett urval av undertextutdrag från varje importerad video för att skapa en kort sammanfattning med den konfigurerade svarsmodellen. Utdragen skickas till OpenAI vid genereringen. Sammanfattningen sparas i den lokala databasen och visas även när du öppnar sidan senare.
+
+Använd **Redigera** för att ändra texten eller **Generera ny sammanfattning** för att ersätta den med en sammanfattning av de videor som finns importerade då. Du kan också skriva en sammanfattning själv.
 
 ## Aktivera AI-svar
 
@@ -47,4 +53,4 @@ I PowerShell 7 kan du använda `$env:OPENAI_API_KEY = Read-Host "OpenAI API-nyck
 
 ## Så fungerar sökningen
 
-Undertexterna delas in i korta avsnitt med starttid och sparas i `kanalsok.sqlite3`. SQLite FTS5 rangordnar träffar på ord. Qwen kombinerar ordträffarna med träffar utifrån textens betydelse. Vektorerna sparas per modell och återanvänds vid nästa fråga. Befintliga undertexter indexeras med Qwen första gången du söker i kanalen. Tidslänken leder till början av respektive utdrag.
+Undertexterna delas in i korta avsnitt med starttid och sparas i den lokala, Git-ignorerade filen `kanalsok.sqlite3`. SQLite FTS5 rangordnar träffar på ord. Qwen kombinerar ordträffarna med träffar utifrån textens betydelse. Vektorerna sparas per modell och återanvänds vid nästa fråga. Befintliga undertexter indexeras med Qwen första gången du söker i kanalen. Tidslänken leder till början av respektive utdrag.

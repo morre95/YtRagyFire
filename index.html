@@ -7,6 +7,7 @@
 <style>
 :root { color-scheme: light; --paper:#f5f2e9; --ink:#192920; --muted:#49574d; --line:#d5d9c9; --green:#245543; --lime:#e0efad; }
 * { box-sizing:border-box; }
+[hidden] { display:none !important; }
 body { margin:0; color:var(--ink); background:var(--paper); font:16px/1.5 system-ui,sans-serif; }
 header { display:flex; justify-content:space-between; align-items:center; gap:1rem; padding:1.05rem max(5vw,1.25rem); background:#172e24; color:#f9f8ef; }
 .brand { display:flex; align-items:center; gap:.65rem; font-weight:770; letter-spacing:-.02em; }
@@ -25,10 +26,20 @@ h2 { font-size:2rem; letter-spacing:-.04em; }
 form { display:grid; gap:.85rem; margin-top:1.25rem; }
 label { display:grid; gap:.35rem; font-size:.9rem; font-weight:650; }
 .settings { display:grid; grid-template-columns:1fr 1fr; gap:.75rem; }
+.check-row { display:flex; align-items:center; gap:.5rem; }
+.check-row input { width:1rem; height:1rem; margin:0; accent-color:var(--green); }
+.channel-picker { position:relative; }
+.channel-suggestions { position:absolute; z-index:1; top:100%; left:0; right:0; margin:.25rem 0 0;
+  padding:.25rem; max-height:16rem; overflow:auto; list-style:none; background:#fffef9;
+  border:1px solid var(--line); border-radius:.5rem; box-shadow:0 .4rem 1rem #19292023; }
+.channel-suggestions li { display:grid; padding:.45rem .6rem; border-radius:.3rem; cursor:pointer; }
+.channel-suggestions li:hover,.channel-suggestions [aria-selected="true"] { background:#edf2df; }
+.channel-suggestions span { color:var(--muted); font-size:.85rem; }
 input,select,textarea,button { font:inherit; }
 input,select,textarea { width:100%; min-width:0; color:var(--ink); background:#fffef9; border:1px solid #9fa998; border-radius:.45rem; padding:.63rem .72rem; }
 textarea { min-height:5.8rem; resize:vertical; }
 button { border:1px solid transparent; border-radius:.47rem; background:var(--green); color:#fff; font-weight:680; padding:.64rem .88rem; cursor:pointer; }
+button.secondary { color:var(--green); background:transparent; border-color:#a1ae96; }
 button:disabled { opacity:.62; cursor:default; }
 .actions { display:flex; flex-wrap:wrap; gap:.6rem; }
 button:not(:disabled):hover { filter:brightness(.91); }
@@ -40,6 +51,9 @@ details { margin-top:1.15rem; padding-top:.95rem; border-top:1px solid var(--lin
 .error { color:#8b2e25; }
 #result { margin-top:1.5rem; border-top:1px solid #cdd8bc; padding-top:1.15rem; }
 .answer { white-space:pre-wrap; overflow-wrap:anywhere; }
+.channel-summary { max-width:76ch; margin:.85rem 0 1rem; }
+#summary-input { min-height:10rem; }
+.channel-intro h1 { margin-top:.75rem; overflow-wrap:anywhere; }
 .sources { padding:0; list-style:none; display:grid; gap:.6rem; margin:.9rem 0 0; }
 .sources li { background:#fffef9; padding:.72rem .9rem; border-radius:.5rem; border:1px solid #d5ddc8; overflow-wrap:anywhere; }
 .sources p { margin-top:.35rem; color:var(--muted); font-size:.92rem; }
@@ -50,7 +64,7 @@ a:hover { text-decoration-thickness:2px; }
 </head>
 <body>
 <header><div class="brand"><span class="play" aria-hidden="true">▶</span> Kanalsök</div><div id="mode"></div></header>
-<main>
+<main id="home">
 <section class="intro">
   <h1>Fråga en YouTube-kanal</h1>
   <p>Sök i videornas undertexter och hoppa direkt till källan.</p>
@@ -59,11 +73,17 @@ a:hover { text-decoration-thickness:2px; }
   <section class="panel" aria-labelledby="import-title">
     <h2 id="import-title">Importera videor</h2>
     <form id="import">
-      <label>Kanalens länk eller @namn<input name="url" required maxlength="400" placeholder="youtube.com/@kanalnamn"></label>
+      <div class="channel-picker">
+        <label>Kanalens länk eller @namn<input id="import-url" name="url" required maxlength="400"
+          placeholder="youtube.com/@kanalnamn" autocomplete="off" role="combobox"
+          aria-autocomplete="list" aria-expanded="false" aria-controls="channel-suggestions"></label>
+        <ul id="channel-suggestions" class="channel-suggestions" role="listbox" aria-label="Kanalförslag" hidden></ul>
+      </div>
       <div class="settings">
-        <label>Senaste videor<input name="limit" type="number" value="3" required min="1" max="100"></label>
+        <label>Senaste videor<input id="import-limit" name="limit" type="number" value="3" required min="1" max="100"></label>
         <label>Undertextspråk<input name="languages" value="sv,en" maxlength="160" required></label>
       </div>
+      <label class="check-row"><input id="import-all" type="checkbox"> Alla videor</label>
       <div class="actions"><button>Importera kanal</button></div>
     </form>
     <p id="import-status" class="status" role="status"></p>
@@ -87,6 +107,7 @@ a:hover { text-decoration-thickness:2px; }
     <h2 id="ask-title">Ställ en fråga</h2>
     <form id="ask">
       <label>Kanal<select name="channel_id" id="channel" required></select></label>
+      <a id="open-channel" hidden>Öppna kanalsidan</a>
       <label>Din fråga<textarea name="question" id="question" maxlength="1200" required placeholder="Vad säger kanalen om …?"></textarea></label>
       <div><button id="submit-question" disabled>Sök i kanalen</button></div>
     </form>
@@ -94,6 +115,34 @@ a:hover { text-decoration-thickness:2px; }
     <div id="result" aria-live="polite"></div>
   </section>
 </div>
+</main>
+<main id="channel-page" hidden>
+  <section class="intro channel-intro">
+    <a id="channel-back" href="/">Tillbaka till sökningen</a>
+    <h1 id="channel-title">Kanal</h1>
+    <p id="channel-count"></p>
+  </section>
+  <p id="channel-status" class="status" role="status">Hämtar kanalen …</p>
+  <section id="channel-content" class="panel" aria-labelledby="summary-title" hidden>
+    <h2 id="summary-title">Sammanfattning</h2>
+    <p id="channel-summary" class="answer channel-summary"></p>
+    <div id="summary-actions" class="actions">
+      <button id="edit-summary" type="button" class="secondary">Redigera</button>
+      <button id="generate-summary" type="button" hidden>Generera sammanfattning</button>
+    </div>
+    <form id="summary-form" hidden>
+      <label>Sammanfattning<textarea id="summary-input" maxlength="4000" required></textarea></label>
+      <div class="actions">
+        <button id="save-summary">Spara</button>
+        <button id="cancel-summary-edit" type="button" class="secondary">Avbryt</button>
+      </div>
+    </form>
+    <p id="summary-status" class="status" role="status"></p>
+    <details id="channel-video-details">
+      <summary>Importerade videor</summary>
+      <ul id="channel-videos" class="sources"></ul>
+    </details>
+  </section>
 </main>
 <script>
 const el = (id) => document.getElementById(id);
@@ -105,11 +154,11 @@ function status(id, message, error = false) {
   el(id).textContent = message;
   el(id).classList.toggle("error", error);
 }
-async function api(path, body) {
+async function api(path, body, signal) {
   const options = body === undefined ? {} : {
     method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
   };
-  const response = await fetch("/api/" + path, options);
+  const response = await fetch("/api/" + path, {...options, signal});
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.error), {status: response.status});
   return data;
@@ -122,6 +171,8 @@ function updateAction() {
     : semantic ? "Lokal sökning med Qwen" : "Sökning i undertexter";
   el("submit-question").textContent = canAnswer ? "Fråga kanalen" : "Sök i kanalen";
   el("submit-question").disabled = asking || !channel;
+  el("open-channel").hidden = !channel;
+  if (channel) el("open-channel").href = "/kanal/" + encodeURIComponent(channel);
 }
 async function refresh(preferred = el("channel").value) {
   const state = await api("status");
@@ -142,12 +193,99 @@ el("channel").addEventListener("change", () => {
   clearAnswer();
   updateAction();
 });
+
+const importUrl = el("import-url");
+const suggestionList = el("channel-suggestions");
+let suggestionTimer;
+let suggestionRequest;
+let suggestionsPausedUntil = 0;
+let selectedSuggestion = -1;
+
+function closeSuggestions() {
+  clearTimeout(suggestionTimer);
+  suggestionRequest?.abort();
+  suggestionRequest = undefined;
+  selectedSuggestion = -1;
+  suggestionList.replaceChildren();
+  suggestionList.hidden = true;
+  importUrl.setAttribute("aria-expanded", "false");
+  importUrl.removeAttribute("aria-activedescendant");
+}
+function chooseSuggestion(option) {
+  importUrl.value = option.dataset.value;
+  closeSuggestions();
+}
+importUrl.addEventListener("input", () => {
+  closeSuggestions();
+  const query = importUrl.value.trim().match(/(?:^|youtube\.com\/)(@[\p{L}\p{N}_.-]{2,64})$/iu)?.[1];
+  if (!query || Date.now() < suggestionsPausedUntil) return;
+  suggestionTimer = setTimeout(async () => {
+    const request = new AbortController();
+    suggestionRequest = request;
+    try {
+      const suggestions = await api("channel-suggestions", {query}, request.signal);
+      if (request.signal.aborted || !suggestions.length) return;
+      for (const [index, suggestion] of suggestions.entries()) {
+        const option = document.createElement("li");
+        option.id = "channel-suggestion-" + index;
+        option.dataset.value = suggestion.value;
+        option.setAttribute("role", "option");
+        option.setAttribute("aria-selected", "false");
+        const name = document.createElement("strong");
+        name.textContent = suggestion.name;
+        option.append(name);
+        if (suggestion.handle) {
+          const handle = document.createElement("span");
+          handle.textContent = suggestion.handle;
+          option.append(handle);
+        }
+        option.addEventListener("mousedown", (event) => event.preventDefault());
+        option.addEventListener("click", () => chooseSuggestion(option));
+        suggestionList.append(option);
+      }
+      suggestionList.hidden = false;
+      importUrl.setAttribute("aria-expanded", "true");
+    } catch (error) {
+      if (error.status === 429) suggestionsPausedUntil = Date.now() + 60_000;
+    }
+  }, 450);
+});
+importUrl.addEventListener("blur", closeSuggestions);
+importUrl.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    closeSuggestions();
+    return;
+  }
+  const options = suggestionList.children;
+  if (!options.length) return;
+  if (event.key === "Enter" && selectedSuggestion >= 0) {
+    event.preventDefault();
+    chooseSuggestion(options[selectedSuggestion]);
+  }
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    options[selectedSuggestion]?.setAttribute("aria-selected", "false");
+    if (event.key === "ArrowDown") selectedSuggestion = (selectedSuggestion + 1) % options.length;
+    else selectedSuggestion = selectedSuggestion <= 0 ? options.length - 1 : selectedSuggestion - 1;
+    const option = options[selectedSuggestion];
+    option.setAttribute("aria-selected", "true");
+    importUrl.setAttribute("aria-activedescendant", option.id);
+    option.scrollIntoView({block: "nearest"});
+  }
+});
+
+function updateImportLimit() {
+  el("import-limit").disabled = el("import-all").checked;
+}
+el("import-all").addEventListener("change", updateImportLimit);
+updateImportLimit();
 el("import").addEventListener("submit", async (event) => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.currentTarget));
-  data.limit = Number(data.limit);
-  const buttons = [...event.currentTarget.querySelectorAll("button")];
-  buttons.forEach((button) => button.disabled = true);
+  data.limit = el("import-all").checked ? null : Number(data.limit);
+  closeSuggestions();
+  const controls = [...event.currentTarget.elements];
+  controls.forEach((control) => control.disabled = true);
   status("import-status", "Hämtar kanalens videolista …");
   el("import-errors").hidden = true;
   el("import-errors").open = false;
@@ -196,7 +334,8 @@ el("import").addEventListener("submit", async (event) => {
   } catch (error) {
     status("import-status", error.message, true);
   } finally {
-    buttons.forEach((button) => button.disabled = false);
+    controls.forEach((control) => control.disabled = false);
+    updateImportLimit();
   }
 });
 el("manual").addEventListener("submit", async (event) => {
@@ -287,7 +426,100 @@ el("ask").addEventListener("submit", async (event) => {
     updateAction();
   }
 });
-refresh().catch((error) => status("ask-status", error.message, true));
+
+async function showChannelPage(encodedScope) {
+  el("home").hidden = true;
+  el("channel-page").hidden = false;
+  const channel = await api("channels/" + encodedScope);
+  const scope = decodeURIComponent(encodedScope);
+  el("channel-title").textContent = channel.name;
+  document.title = channel.name + " · Kanalsök";
+  el("channel-count").textContent = channel.videos.length === 1
+    ? "1 importerad video" : `${channel.videos.length} importerade videor`;
+  el("channel-back").href = "/?channel=" + encodedScope;
+  el("channel-content").hidden = false;
+  status("channel-status", "");
+
+  const videoDetails = el("channel-video-details");
+  videoDetails.addEventListener("toggle", () => {
+    if (!videoDetails.open || el("channel-videos").hasChildNodes()) return;
+    const list = document.createDocumentFragment();
+    for (const video of channel.videos) {
+      const item = document.createElement("li");
+      const link = document.createElement("a");
+      link.href = "https://www.youtube.com/watch?v=" + encodeURIComponent(video.id);
+      link.textContent = video.title;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      item.append(link);
+      list.append(item);
+    }
+    el("channel-videos").append(list);
+  });
+
+  const actions = el("summary-actions");
+  const editor = el("summary-form");
+  const input = el("summary-input");
+  const edit = el("edit-summary");
+  const generate = el("generate-summary");
+  let summary = channel.summary;
+
+  function displaySummary() {
+    el("channel-summary").textContent = summary ?? "Ingen sammanfattning sparad.";
+    generate.textContent = summary === null ? "Generera sammanfattning" : "Generera ny sammanfattning";
+    edit.textContent = summary === null ? "Skriv sammanfattning" : "Redigera";
+  }
+  async function updateSummary(action) {
+    const controls = [edit, generate, ...editor.elements];
+    controls.forEach((control) => control.disabled = true);
+    const saving = action === "save";
+    status("summary-status", saving ? "Sparar …" : "Sammanfattar de importerade videorna …");
+    try {
+      const data = {channel_id: scope, action};
+      if (saving) data.summary = input.value;
+      const result = await api("channel-summary", data);
+      summary = result.summary;
+      displaySummary();
+      editor.hidden = true;
+      actions.hidden = false;
+      status("summary-status", saving ? "Sammanfattningen sparades." : "");
+    } catch (error) {
+      status("summary-status", error.message, true);
+    } finally {
+      controls.forEach((control) => control.disabled = false);
+      if (saving) (editor.hidden ? edit : input).focus();
+    }
+  }
+  edit.addEventListener("click", () => {
+    input.value = summary ?? "";
+    actions.hidden = true;
+    editor.hidden = false;
+    status("summary-status", "");
+    input.focus();
+  });
+  el("cancel-summary-edit").addEventListener("click", () => {
+    editor.hidden = true;
+    actions.hidden = false;
+    status("summary-status", "");
+    edit.focus();
+  });
+  editor.addEventListener("submit", (event) => {
+    event.preventDefault();
+    updateSummary("save");
+  });
+  generate.hidden = !channel.ai;
+  generate.addEventListener("click", () => updateSummary(summary === null ? "generate" : "regenerate"));
+  displaySummary();
+  if (summary === null && channel.ai) await updateSummary("generate");
+}
+
+if (location.pathname.startsWith("/kanal/")) {
+  showChannelPage(location.pathname.slice("/kanal/".length))
+    .catch((error) => status("channel-status", error.message, true));
+} else {
+  refresh(new URLSearchParams(location.search).get("channel"))
+    .catch((error) => status("ask-status", error.message, true));
+}
 </script>
 </body>
 </html>
