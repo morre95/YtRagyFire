@@ -1,5 +1,6 @@
 """Lokal YouTube-sökning med tidsstämplade källor."""
 import argparse
+import errno
 import html
 import json
 import math
@@ -15,11 +16,12 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent
 DB = Path(os.environ.get("KANALSOK_DB", ROOT / "kanalsok.sqlite3"))
+DEFAULT_PORT = 8765
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
 CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
 LANGUAGE = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,34}")
@@ -37,7 +39,7 @@ class UserError(Exception):
 class YouTubeRateLimit(UserError):
     def __init__(self, stage):
         super().__init__(f"YouTube begränsade anropet under steget ”{stage}” (HTTP 429). "
-                         "Vänta innan du försöker igen.")
+                         "Vänta innan du försöker igen. Du kan också lägga till en egen SRT- eller VTT-fil.")
 
 
 @contextmanager
@@ -130,11 +132,7 @@ def run_ytdlp(args, timeout, *, stage):
     except subprocess.TimeoutExpired as exc:
         raise UserError(f"{stage} tog för lång tid. Försök igen senare.") from exc
     diagnostics = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", result.stderr)
-    limited_line = next((line for line in diagnostics.splitlines()
-                         if re.search(r"\bHTTP(?: Error)? 429\b", line)), None)
-    if limited_line:
-        if "Unable to download video subtitles" in limited_line:
-            stage = "Hämtning av undertext"
+    if re.search(r"\bHTTP(?: Error)? 429\b", diagnostics):
         raise YouTubeRateLimit(stage)
     if result.returncode:
         lines = [line.strip() for line in diagnostics.splitlines() if line.strip()]
@@ -240,6 +238,22 @@ def save_video(channel_id, video_id, channel, title, cues, *, demo=False, replac
     return {"status": "added", "chunks": len(chunks)}
 
 
+def select_subtitle(info, languages):
+    manual = info.get("subtitles") or {}
+    automatic = info.get("automatic_captions") or {}
+    for language in languages:
+        for group, code, tracks in (("subtitles", language, manual),
+                                    ("automatic_captions", f"{language}-orig", automatic),
+                                    ("automatic_captions", language, automatic)):
+            # yt-dlp can list translations here even with translated_subs disabled.
+            formats = [track for track in tracks.get(code, [])
+                       if track.get("ext") == "json3" and "tlang" not in parse_qs(
+                           urlsplit(track.get("url") or "").query, keep_blank_values=True)]
+            if formats:
+                return group, code, formats
+    return None
+
+
 def import_video(data):
     channel_id = data["channel_id"]
     video_id = data["video_id"]
@@ -253,36 +267,30 @@ def import_video(data):
                       (channel_id, video_id)).fetchone():
             return {"status": "exists"}
     url = youtube_url(video_id)
-    options = ["--skip-download", "--no-playlist", "--ignore-no-formats-error",
-               "--extractor-args", "youtube:skip=translated_subs"]
-    if len(languages) == 1:
-        # yt-dlp prefers the manual track when both tracks have the same language code.
-        code = languages[0]
-        flags = ["--write-subs", "--write-auto-subs"]
-    else:
-        info = json.loads(run_ytdlp(options + ["--dump-single-json", "--", url], 90,
-                                  stage="Sökning efter undertextspår"))
-        manual = info.get("subtitles") or {}
-        automatic = info.get("automatic_captions") or {}
-        selected = next(((code, flag) for lang in languages
-                         for code, flag, tracks in ((lang, "--write-subs", manual),
-                                                    (f"{lang}-orig", "--write-auto-subs", automatic),
-                                                    (lang, "--write-auto-subs", automatic))
-                         if any(track.get("ext") == "json3" for track in tracks.get(code, []))), None)
-        if selected is None:
-            return {"status": "missing"}
-        code, flag = selected
-        flags = [flag]
+    options = ["--skip-download", "--no-playlist", "--ignore-no-formats-error"]
+    info = json.loads(run_ytdlp(options + ["--extractor-args", "youtube:skip=translated_subs",
+                                          "--dump-single-json", "--", url], 90,
+                               stage="Sökning efter undertextspår"))
+    selected = select_subtitle(info, languages)
+    if selected is None:
+        return {"status": "missing"}
+    group, code, formats = selected
+    flag = "--write-subs" if group == "subtitles" else "--write-auto-subs"
+    info.pop("subtitles", None)
+    info.pop("automatic_captions", None)
+    info[group] = {code: formats}
+    # Prevent yt-dlp from extracting the video URL again if the subtitle request fails.
+    info.pop("webpage_url", None)
     with tempfile.TemporaryDirectory() as folder:
         prefix = Path(folder) / "caption"
-        # In a one-language import the JSON also tells us if a missing file is expected.
-        output = run_ytdlp(options + flags + ["--sub-langs", re.escape(code), "--sub-format", "json3",
-                                             "-o", str(prefix), "--print", "after_video:%(requested_subtitles)j",
-                                             "--", url], 100, stage=f"Videoimport ({code})")
+        info_path = Path(folder) / "video.info.json"
+        info_path.write_text(json.dumps(info), encoding="utf-8")
+        run_ytdlp(options + ["--abort-on-error", flag, "--sub-langs", re.escape(code),
+                             "--sub-format", "json3", "--sleep-subtitles", "5", "-o", str(prefix),
+                             "--load-info-json", str(info_path)], 100,
+                  stage=f"Hämtning av undertext ({code})")
         path = Path(f"{prefix}.{code}.json3")
         if not path.is_file():
-            if len(languages) == 1 and output.strip() in ("", "null", "NA", "{}"):
-                return {"status": "missing"}
             raise UserError("YouTube listade ett undertextspår, men filen kunde inte hämtas.")
         return save_video(channel_id, video_id, data["channel"][:180],
                           data["title"][:300], json_cues(path))
@@ -506,10 +514,22 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, help=f"Port för webbservern (standard {DEFAULT_PORT}).")
     options = parser.parse_args()
-    initialize()
-    with ThreadingHTTPServer(("127.0.0.1", options.port), Handler) as server:
+    port = DEFAULT_PORT if options.port is None else options.port
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as exc:
+        winsock_address_in_use = getattr(errno, "WSAEADDRINUSE", errno.EADDRINUSE)
+        if exc.errno not in (errno.EADDRINUSE, winsock_address_in_use):
+            raise
+        if options.port is not None:
+            parser.exit(1, f"Port {port} är upptagen. Välj en annan port med --port.\n")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        print(f"Port {port} är upptagen. Använder port {server.server_port}.", flush=True)
+
+    with server:
+        initialize()
         print(f"Kanalsök öppnas på http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()

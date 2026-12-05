@@ -10,7 +10,7 @@ Installera [uv](https://docs.astral.sh/uv/getting-started/installation/) och kö
 uv run app.py
 ```
 
-Öppna [Kanalsök](http://127.0.0.1:8765) i webbläsaren. Klicka på **Prova demo** och sedan **Sök i kanalen** för att testa med två fiktiva videor.
+Öppna adressen som visas i terminalen. Appen använder port 8765 om den är ledig och väljer annars en ledig port. Du kan ange en port själv med `uv run app.py --port 8766`. Klicka på **Prova demo** och sedan **Sök i kanalen** för att testa med två fiktiva videor.
 
 ## Importera en YouTube-kanal
 
@@ -23,7 +23,7 @@ yt-dlp installeras automatiskt när du startar appen med `uv run app.py`. För a
 
 Importen väljer ett spår per video enligt din språkordning. Den använder manuella undertexter och automatiska undertexter på originalspråket. Videor utan ett sådant spår på de angivna språken hoppas över. En ny import hoppar över videor som redan finns.
 
-Vid HTTP 429 avbryts importen. Det som redan har importerats finns kvar. Vänta innan du försöker igen och börja gärna med en video. Om du anger ett enda språk kan yt-dlp välja och hämta spåret i samma körning. För en engelskspråkig kanal kan du ange `en`.
+Vid HTTP 429 pausar appen importen. Det som redan har importerats finns kvar. Vänta innan du försöker igen och börja gärna med en video. För en engelskspråkig kanal kan du ange `en`.
 
 Om en enskild video misslyckas kan du öppna **Importfel per video** för att se vilket steg som gick fel och vilket felmeddelande yt-dlp gav.
 
