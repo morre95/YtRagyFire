@@ -458,6 +458,12 @@ def category_options():
         """)]
 
 
+def imported_video_ids(scope):
+    with database() as db:
+        return [row["video_id"] for row in db.execute(
+            "SELECT video_id FROM videos WHERE channel_id=?", (scope,))]
+
+
 def update_channel_categories(data):
     scope = data["channel_id"]
     categories = parse_categories(data["categories"])
@@ -803,6 +809,9 @@ class Handler(BaseHTTPRequestHandler):
                        "ai": bool(answer_model), "answer_model": answer_model})
         elif path == "/api/categories":
             self.send(category_options())
+        elif path.startswith("/api/imported-videos/"):
+            scope = unquote(path.removeprefix("/api/imported-videos/"))
+            self.send(imported_video_ids(scope))
         elif path.startswith("/api/channels/"):
             channel = channel_details(unquote(path.removeprefix("/api/channels/")))
             if channel is None:

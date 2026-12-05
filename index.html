@@ -555,10 +555,6 @@ function clearVideoCount() {
   countVersion++;
   status("import-video-count", "");
 }
-function displayVideoCount(count) {
-  const label = count === 1 ? "offentlig video" : "offentliga videor";
-  status("import-video-count", `${videoNumber.format(count)} ${label} på kanalen.`);
-}
 async function showVideoCount() {
   clearVideoCount();
   const url = importUrl.value.trim();
@@ -567,7 +563,14 @@ async function showVideoCount() {
   status("import-video-count", "Räknar kanalens videor …");
   try {
     const channel = await fullChannelCatalog(url);
-    if (requested === countVersion) displayVideoCount(channel.videos.length);
+    if (requested !== countVersion) return;
+    const imported = new Set(await api("imported-videos/" + encodeURIComponent(channel.channel_id)));
+    if (requested !== countVersion) return;
+    const total = channel.videos.length;
+    const done = channel.videos.filter((video) => imported.has(video.video_id)).length;
+    const label = total === 1 ? "offentlig video" : "offentliga videor";
+    status("import-video-count", `${videoNumber.format(total)} ${label} på kanalen · `
+      + `Redan importerade ${videoNumber.format(done)} · Återstår ${videoNumber.format(total - done)}`);
   } catch (error) {
     if (requested === countVersion) status("import-video-count", error.message, true);
   }
@@ -576,7 +579,6 @@ async function channelForImport(data) {
   if (data.limit !== null) return api("channel", data);
   const settings = await api("import-options", data);
   const channel = await fullChannelCatalog(data.url.trim());
-  displayVideoCount(channel.videos.length);
   return {...channel, ...settings};
 }
 function updateImportLimit() {
@@ -606,10 +608,11 @@ el("import").addEventListener("submit", async (event) => {
   el("import-error-list").replaceChildren();
   let skipped = 0, missing = 0, added = 0;
   let categories = data.categories;
+  let channel;
   const errors = [];
   let rateLimit = null;
   try {
-    const channel = await channelForImport(data);
+    channel = await channelForImport(data);
     for (const [index, video] of channel.videos.entries()) {
       status("import-status", `Video ${index + 1} av ${channel.videos.length} · ${video.title}`);
       try {
@@ -652,6 +655,7 @@ el("import").addEventListener("submit", async (event) => {
   } finally {
     controls.forEach((control) => control.disabled = false);
     updateImportLimit();
+    if (channel && data.limit === null) showVideoCount();
   }
 });
 el("manual").addEventListener("submit", async (event) => {
@@ -666,6 +670,7 @@ el("manual").addEventListener("submit", async (event) => {
     }
     const imported = await api("manual", {...fields, caption:await file.text()});
     await refresh(imported.channel_id);
+    if (fullCatalog?.url === importUrl.value.trim()) showVideoCount();
     if (!advanced) clearAnswer();
     form.reset();
     status("manual-status", "Undertexten har sparats.");
