@@ -23,7 +23,8 @@ yt-dlp installeras automatiskt när du startar appen med `uv run app.py`. För a
 1. Ange en kanallänk eller ett `@kanalnamn`. När du skriver `@` följt av minst två tecken visar appen kanalförslag från YouTube.
 2. Välj hur många av de senaste videorna från fliken **Videor** du vill gå igenom, eller markera **Alla videor** för att gå igenom hela kanalens offentliga uppladdningar, inklusive Shorts och arkiverade livesändningar. Låt sidan vara öppen medan importen pågår.
 3. Ange språkkoder i prioriteringsordning, till exempel `sv,en` eller `en-US,en`.
-4. Välj den importerade kanalen och ställ din fråga.
+4. Ange valfria kategorier, till exempel `AI, Teknik`, innan du importerar. Du får förslag från befintliga kategorier. Du kan också ange kategorier när du lägger till en undertextfil.
+5. Välj den importerade kanalen och ställ din fråga. Kanalväljaren grupperar kanalerna efter kategori. Fältet **Sök bland importerade kanaler** ger förslag från den lokala databasen när du skriver ett kanalnamn eller en kategori.
 
 Importen väljer ett spår per video enligt din språkordning. Den använder manuella undertexter och automatiska undertexter på originalspråket. Videor utan ett sådant spår på de angivna språken hoppas över. En ny import hoppar över videor som redan finns.
 
@@ -38,6 +39,8 @@ Du kan också lägga in en egen SRT- eller VTT-fil via **Lägg till en undertext
 Välj en importerad kanal och klicka på **Öppna kanalsidan**. Vid första besöket använder appen ett urval av undertextutdrag från varje importerad video för att skapa en kort sammanfattning med den konfigurerade svarsmodellen. Utdragen skickas till OpenAI vid genereringen. Sammanfattningen sparas i den lokala databasen och visas även när du öppnar sidan senare.
 
 Använd **Redigera** för att ändra texten eller **Generera ny sammanfattning** för att ersätta den med en sammanfattning av de videor som finns importerade då. Du kan också skriva en sammanfattning själv.
+
+Under **Kategorier** kan du lägga till, byta eller ta bort kanalens kategorier. Fältet föreslår kategorier som används i den lokala databasen och tar även emot nya namn. Skriv flera namn med kommatecken mellan dem. Kanaler utan kategori visas under **Utan kategori**.
 
 ## Aktivera AI-svar
 

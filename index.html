@@ -29,9 +29,12 @@ label { display:grid; gap:.35rem; font-size:.9rem; font-weight:650; }
 .check-row { display:flex; align-items:center; gap:.5rem; }
 .check-row input { width:1rem; height:1rem; margin:0; accent-color:var(--green); }
 .channel-picker { position:relative; }
+.channel-search { margin-top:1.25rem; }
+.channel-search + form { margin-top:.85rem; }
 .channel-suggestions { position:absolute; z-index:1; top:100%; left:0; right:0; margin:.25rem 0 0;
   padding:.25rem; max-height:16rem; overflow:auto; list-style:none; background:#fffef9;
   border:1px solid var(--line); border-radius:.5rem; box-shadow:0 .4rem 1rem #19292023; }
+.category-picker .channel-suggestions { top:auto; bottom:100%; margin:0 0 .25rem; }
 .channel-suggestions li { display:grid; padding:.45rem .6rem; border-radius:.3rem; cursor:pointer; }
 .channel-suggestions li:hover,.channel-suggestions [aria-selected="true"] { background:#edf2df; }
 .channel-suggestions span { color:var(--muted); font-size:.85rem; }
@@ -54,6 +57,7 @@ details { margin-top:1.15rem; padding-top:.95rem; border-top:1px solid var(--lin
 .channel-summary { max-width:76ch; margin:.85rem 0 1rem; }
 #summary-input { min-height:10rem; }
 .channel-intro h1 { margin-top:.75rem; overflow-wrap:anywhere; }
+#channel-organization { margin-top:1.25rem; }
 .sources { padding:0; list-style:none; display:grid; gap:.6rem; margin:.9rem 0 0; }
 .sources li { background:#fffef9; padding:.72rem .9rem; border-radius:.5rem; border:1px solid #d5ddc8; overflow-wrap:anywhere; }
 .sources p { margin-top:.35rem; color:var(--muted); font-size:.92rem; }
@@ -76,14 +80,22 @@ a:hover { text-decoration-thickness:2px; }
       <div class="channel-picker">
         <label>Kanalens länk eller @namn<input id="import-url" name="url" required maxlength="400"
           placeholder="youtube.com/@kanalnamn" autocomplete="off" role="combobox"
-          aria-autocomplete="list" aria-expanded="false" aria-controls="channel-suggestions"></label>
+          aria-autocomplete="list" aria-expanded="false" aria-controls="channel-suggestions"
+          aria-describedby="suggestion-status"></label>
         <ul id="channel-suggestions" class="channel-suggestions" role="listbox" aria-label="Kanalförslag" hidden></ul>
+        <p id="suggestion-status" class="status" role="status"></p>
       </div>
       <div class="settings">
         <label>Senaste videor<input id="import-limit" name="limit" type="number" value="3" required min="1" max="100"></label>
         <label>Undertextspråk<input name="languages" value="sv,en" maxlength="160" required></label>
       </div>
       <label class="check-row"><input id="import-all" type="checkbox"> Alla videor</label>
+      <div class="channel-picker category-picker">
+        <label>Kategorier (valfritt)<input name="categories" placeholder="Till exempel AI, Teknik"
+          autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false"
+          aria-controls="import-category-suggestions"></label>
+        <ul id="import-category-suggestions" class="channel-suggestions" role="listbox" aria-label="Befintliga kategorier" hidden></ul>
+      </div>
       <div class="actions"><button>Importera kanal</button></div>
     </form>
     <p id="import-status" class="status" role="status"></p>
@@ -98,6 +110,12 @@ a:hover { text-decoration-thickness:2px; }
         <label>Videons länk eller ID<input name="url" required maxlength="400"></label>
         <label>Videotitel<input name="title" required maxlength="300"></label>
         <label>Undertextfil<input name="file" type="file" accept=".srt,.vtt" required></label>
+        <div class="channel-picker category-picker">
+          <label>Kategorier (valfritt)<input name="categories" placeholder="Till exempel AI, Teknik"
+            autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false"
+            aria-controls="manual-category-suggestions"></label>
+          <ul id="manual-category-suggestions" class="channel-suggestions" role="listbox" aria-label="Befintliga kategorier" hidden></ul>
+        </div>
         <div><button>Spara undertext</button></div>
       </form>
       <p id="manual-status" class="status" role="status"></p>
@@ -105,6 +123,12 @@ a:hover { text-decoration-thickness:2px; }
   </section>
   <section class="panel questions" aria-labelledby="ask-title">
     <h2 id="ask-title">Ställ en fråga</h2>
+    <div class="channel-picker channel-search">
+      <label>Sök bland importerade kanaler<input id="find-channel" type="search"
+        placeholder="Kanalnamn eller kategori" autocomplete="off" role="combobox" disabled
+        aria-autocomplete="list" aria-expanded="false" aria-controls="local-channel-suggestions"></label>
+      <ul id="local-channel-suggestions" class="channel-suggestions" role="listbox" aria-label="Importerade kanaler" hidden></ul>
+    </div>
     <form id="ask">
       <label>Kanal<select name="channel_id" id="channel" required></select></label>
       <a id="open-channel" hidden>Öppna kanalsidan</a>
@@ -143,6 +167,19 @@ a:hover { text-decoration-thickness:2px; }
       <ul id="channel-videos" class="sources"></ul>
     </details>
   </section>
+  <section id="channel-organization" class="panel" aria-labelledby="category-title" hidden>
+    <h2 id="category-title">Kategorier</h2>
+    <form id="category-form">
+      <div class="channel-picker category-picker">
+        <label>Kategorinamn, separerade med kommatecken<input id="category-input" placeholder="Till exempel AI, Teknik"
+          autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false"
+          aria-controls="edit-category-suggestions"></label>
+        <ul id="edit-category-suggestions" class="channel-suggestions" role="listbox" aria-label="Befintliga kategorier" hidden></ul>
+      </div>
+      <div><button>Spara kategorier</button></div>
+    </form>
+    <p id="category-status" class="status" role="status"></p>
+  </section>
 </main>
 <script>
 const el = (id) => document.getElementById(id);
@@ -150,15 +187,17 @@ let ai = false;
 let answerModel = "";
 let semantic = false;
 let asking = false;
+let channelCatalog = [];
+const channelSort = new Intl.Collator("sv", {sensitivity: "base", numeric: true});
 function status(id, message, error = false) {
   el(id).textContent = message;
   el(id).classList.toggle("error", error);
 }
-async function api(path, body, signal) {
+async function api(path, body) {
   const options = body === undefined ? {} : {
     method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
   };
-  const response = await fetch("/api/" + path, {...options, signal});
+  const response = await fetch("/api/" + path, options);
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.error), {status: response.status});
   return data;
@@ -171,18 +210,39 @@ function updateAction() {
     : semantic ? "Lokal sökning med Qwen" : "Sökning i undertexter";
   el("submit-question").textContent = canAnswer ? "Fråga kanalen" : "Sök i kanalen";
   el("submit-question").disabled = asking || !channel;
+  el("find-channel").disabled = asking || !channelCatalog.length;
   el("open-channel").hidden = !channel;
   if (channel) el("open-channel").href = "/kanal/" + encodeURIComponent(channel);
+}
+function channelGroups(channels) {
+  const grouped = new Map();
+  for (const channel of [...channels].sort((a, b) => channelSort.compare(a.name, b.name))) {
+    for (const label of channel.categories?.length ? channel.categories : [""]) {
+      if (!grouped.has(label)) grouped.set(label, []);
+      grouped.get(label).push(channel);
+    }
+  }
+  const labels = [...grouped.keys()].filter(Boolean).sort(channelSort.compare);
+  if (grouped.has("")) labels.push("");
+  return labels.map((label) => {
+    const group = document.createElement("optgroup");
+    group.label = label || "Utan kategori";
+    for (const channel of grouped.get(label)) {
+      const count = channel.videos === 1 ? "1 video" : `${channel.videos} videor`;
+      group.append(new Option(`${channel.name} (${count})`, channel.id));
+    }
+    return group;
+  });
 }
 async function refresh(preferred = el("channel").value) {
   const state = await api("status");
   ai = state.ai;
   answerModel = state.answer_model === "gpt-6.1-terra" ? "GPT-6.1 Terra" : state.answer_model;
   semantic = state.semantic;
-  const choices = state.channels.map((channel) =>
-    new Option(channel.name + " (" + channel.videos + " videor)", channel.id));
+  channelCatalog = state.channels;
+  const choices = channelGroups(channelCatalog);
   el("channel").replaceChildren(...(choices.length ? choices : [new Option("Importera en kanal", "")]));
-  if (state.channels.some((channel) => channel.id === preferred)) el("channel").value = preferred;
+  if (channelCatalog.some((channel) => channel.id === preferred)) el("channel").value = preferred;
   updateAction();
 }
 function clearAnswer() {
@@ -194,84 +254,183 @@ el("channel").addEventListener("change", () => {
   updateAction();
 });
 
-const importUrl = el("import-url");
-const suggestionList = el("channel-suggestions");
-let suggestionTimer;
-let suggestionRequest;
-let suggestionsPausedUntil = 0;
-let selectedSuggestion = -1;
+function autocomplete(input, {lookup, choose, delay = 0, selectFirst = false, feedback, suggestOnFocus = false}) {
+  const list = el(input.getAttribute("aria-controls"));
+  let timer;
+  let version = 0;
+  let queue = Promise.resolve();
+  let matches = [];
+  let selected = -1;
 
-function closeSuggestions() {
-  clearTimeout(suggestionTimer);
-  suggestionRequest?.abort();
-  suggestionRequest = undefined;
-  selectedSuggestion = -1;
-  suggestionList.replaceChildren();
-  suggestionList.hidden = true;
-  importUrl.setAttribute("aria-expanded", "false");
-  importUrl.removeAttribute("aria-activedescendant");
-}
-function chooseSuggestion(option) {
-  importUrl.value = option.dataset.value;
-  closeSuggestions();
-}
-importUrl.addEventListener("input", () => {
-  closeSuggestions();
-  const query = importUrl.value.trim().match(/(?:^|youtube\.com\/)(@[\p{L}\p{N}_.-]{2,64})$/iu)?.[1];
-  if (!query || Date.now() < suggestionsPausedUntil) return;
-  suggestionTimer = setTimeout(async () => {
-    const request = new AbortController();
-    suggestionRequest = request;
-    try {
-      const suggestions = await api("channel-suggestions", {query}, request.signal);
-      if (request.signal.aborted || !suggestions.length) return;
-      for (const [index, suggestion] of suggestions.entries()) {
-        const option = document.createElement("li");
-        option.id = "channel-suggestion-" + index;
-        option.dataset.value = suggestion.value;
-        option.setAttribute("role", "option");
-        option.setAttribute("aria-selected", "false");
-        const name = document.createElement("strong");
-        name.textContent = suggestion.name;
-        option.append(name);
-        if (suggestion.handle) {
-          const handle = document.createElement("span");
-          handle.textContent = suggestion.handle;
-          option.append(handle);
-        }
-        option.addEventListener("mousedown", (event) => event.preventDefault());
-        option.addEventListener("click", () => chooseSuggestion(option));
-        suggestionList.append(option);
+  function close() {
+    clearTimeout(timer);
+    version++;
+    matches = [];
+    selected = -1;
+    list.replaceChildren();
+    list.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    if (feedback) status(feedback, "");
+  }
+  function select(index) {
+    const match = matches[index];
+    close();
+    choose(match);
+  }
+  async function showSuggestions(text, requestedVersion) {
+    if (requestedVersion !== version) return;
+    const suggestions = await lookup(text);
+    if (requestedVersion !== version || !suggestions.length) return;
+    matches = suggestions;
+    for (const [index, suggestion] of matches.entries()) {
+      const option = document.createElement("li");
+      option.id = list.id + "-" + index;
+      option.setAttribute("role", "option");
+      option.setAttribute("aria-selected", "false");
+      const name = document.createElement("strong");
+      name.textContent = suggestion.name;
+      option.append(name);
+      if (suggestion.detail) {
+        const detail = document.createElement("span");
+        detail.textContent = suggestion.detail;
+        option.append(detail);
       }
-      suggestionList.hidden = false;
-      importUrl.setAttribute("aria-expanded", "true");
-    } catch (error) {
-      if (error.status === 429) suggestionsPausedUntil = Date.now() + 60_000;
+      option.addEventListener("mousedown", (event) => event.preventDefault());
+      option.addEventListener("click", () => select(index));
+      list.append(option);
     }
-  }, 450);
+    list.hidden = false;
+    input.setAttribute("aria-expanded", "true");
+  }
+  function scheduleSuggestions() {
+    close();
+    const text = input.value.trim();
+    if (!text && !suggestOnFocus) return;
+    const requestedVersion = version;
+    timer = setTimeout(() => {
+      queue = queue.then(() => showSuggestions(text, requestedVersion)).catch((error) => {
+        if (feedback && requestedVersion === version) status(feedback, error.message, true);
+      });
+    }, delay);
+  }
+  input.addEventListener("input", scheduleSuggestions);
+  if (suggestOnFocus) {
+    input.addEventListener("focus", scheduleSuggestions);
+    input.addEventListener("click", scheduleSuggestions);
+    input.addEventListener("keyup", (event) => {
+      if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) scheduleSuggestions();
+    });
+  }
+  input.addEventListener("blur", close);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      if (!list.hidden) event.preventDefault();
+      close();
+      return;
+    }
+    const options = list.children;
+    if (!options.length) return;
+    if (event.key === "Enter" && (selected >= 0 || selectFirst)) {
+      event.preventDefault();
+      select(Math.max(0, selected));
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      options[selected]?.setAttribute("aria-selected", "false");
+      if (event.key === "ArrowDown") selected = (selected + 1) % options.length;
+      else selected = selected <= 0 ? options.length - 1 : selected - 1;
+      const option = options[selected];
+      option.setAttribute("aria-selected", "true");
+      input.setAttribute("aria-activedescendant", option.id);
+      option.scrollIntoView({block: "nearest"});
+    }
+  });
+  return close;
+}
+
+const importUrl = el("import-url");
+let suggestionsPausedUntil = 0;
+const suggestionFallback = "Skriv hela @namnet eller klistra in kanallänken.";
+const suggestionCooldown = `YouTube begränsar kanalförslagen tillfälligt. ${suggestionFallback}`;
+const closeImportSuggestions = autocomplete(importUrl, {
+  delay: 550,
+  feedback: "suggestion-status",
+  async lookup(text) {
+    const query = text.match(/(?:^|youtube\.com\/)(@[\p{L}\p{N}_.-]{2,64})$/iu)?.[1];
+    if (!query) return [];
+    if (Date.now() < suggestionsPausedUntil) throw new Error(suggestionCooldown);
+    try {
+      const matches = await api("channel-suggestions", {query});
+      return matches.map((channel) => ({...channel, detail: channel.handle}));
+    } catch (error) {
+      if (error.status === 429) {
+        suggestionsPausedUntil = Date.now() + 60_000;
+        throw new Error(suggestionCooldown);
+      }
+      const message = error.status ? error.message : "Kanalförslagen kunde inte hämtas.";
+      throw new Error(`${message} ${suggestionFallback}`);
+    }
+  },
+  choose(channel) { importUrl.value = channel.value; },
 });
-importUrl.addEventListener("blur", closeSuggestions);
-importUrl.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") {
-    closeSuggestions();
-    return;
-  }
-  const options = suggestionList.children;
-  if (!options.length) return;
-  if (event.key === "Enter" && selectedSuggestion >= 0) {
-    event.preventDefault();
-    chooseSuggestion(options[selectedSuggestion]);
-  }
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    options[selectedSuggestion]?.setAttribute("aria-selected", "false");
-    if (event.key === "ArrowDown") selectedSuggestion = (selectedSuggestion + 1) % options.length;
-    else selectedSuggestion = selectedSuggestion <= 0 ? options.length - 1 : selectedSuggestion - 1;
-    const option = options[selectedSuggestion];
-    option.setAttribute("aria-selected", "true");
-    importUrl.setAttribute("aria-activedescendant", option.id);
-    option.scrollIntoView({block: "nearest"});
-  }
+
+function searchable(text) {
+  return text.toLocaleLowerCase("sv").normalize("NFD").replace(/\p{M}/gu, "");
+}
+
+function categorySegment(input) {
+  const {value, selectionStart} = input;
+  const start = value.slice(0, selectionStart).lastIndexOf(",") + 1;
+  const comma = value.indexOf(",", selectionStart);
+  const end = comma < 0 ? value.length : comma;
+  return {start, end};
+}
+function categoryKey(text) {
+  return text.trim().replace(/\s+/g, " ").normalize("NFC").toLocaleLowerCase("sv");
+}
+for (const input of document.querySelectorAll("[name=categories], #category-input")) {
+  autocomplete(input, {
+    suggestOnFocus: true,
+    async lookup() {
+      const {start, end} = categorySegment(input);
+      const query = searchable(categoryKey(input.value.slice(start, end)));
+      const selected = new Set((input.value.slice(0, start) + input.value.slice(end)).split(",").map(categoryKey));
+      const names = await api("categories");
+      return names.filter((name) => !selected.has(categoryKey(name)) && searchable(name).includes(query))
+        .sort((a, b) => Number(searchable(b).startsWith(query)) - Number(searchable(a).startsWith(query))
+          || channelSort.compare(a, b))
+        .slice(0, 8).map((name) => ({name}));
+    },
+    choose(category) {
+      const {start, end} = categorySegment(input);
+      input.setRangeText((start ? " " : "") + category.name, start, end, "end");
+    },
+  });
+}
+
+const findChannel = el("find-channel");
+const closeLocalSuggestions = autocomplete(findChannel, {
+  selectFirst: true,
+  lookup(text) {
+    const query = searchable(text);
+    const words = query.split(/\s+/).filter(Boolean);
+    if (!words.length) return [];
+    return channelCatalog.map((channel) => {
+      const detail = (channel.categories ?? []).join(", ");
+      const name = searchable(channel.name);
+      const searchableChannel = `${name} ${searchable(detail)}`;
+      return {id: channel.id, name: channel.name, detail,
+        match: words.every((word) => searchableChannel.includes(word)),
+        prefix: name.startsWith(query)};
+    }).filter((channel) => channel.match)
+      .sort((a, b) => Number(b.prefix) - Number(a.prefix) || channelSort.compare(a.name, b.name)).slice(0, 8);
+  },
+  choose(channel) {
+    findChannel.value = channel.name;
+    el("channel").value = channel.id;
+    el("channel").dispatchEvent(new Event("change"));
+  },
 });
 
 function updateImportLimit() {
@@ -283,7 +442,7 @@ el("import").addEventListener("submit", async (event) => {
   event.preventDefault();
   const data = Object.fromEntries(new FormData(event.currentTarget));
   data.limit = el("import-all").checked ? null : Number(data.limit);
-  closeSuggestions();
+  closeImportSuggestions();
   const controls = [...event.currentTarget.elements];
   controls.forEach((control) => control.disabled = true);
   status("import-status", "Hämtar kanalens videolista …");
@@ -291,6 +450,7 @@ el("import").addEventListener("submit", async (event) => {
   el("import-errors").open = false;
   el("import-error-list").replaceChildren();
   let skipped = 0, missing = 0, added = 0;
+  let categories = data.categories;
   const errors = [];
   let rateLimit = null;
   try {
@@ -299,10 +459,11 @@ el("import").addEventListener("submit", async (event) => {
       status("import-status", `Video ${index + 1} av ${channel.videos.length} · ${video.title}`);
       try {
         const outcome = await api("video", {...video, channel:channel.channel,
-          channel_id:channel.channel_id, languages:channel.languages});
+          channel_id:channel.channel_id, languages:channel.languages, categories});
         if (outcome.status === "added") added++;
         if (outcome.status === "exists") skipped++;
         if (outcome.status === "missing") missing++;
+        else categories = "";
       } catch (error) {
         if (error.status === 429) {
           rateLimit = {title:video.title, message:error.message};
@@ -407,7 +568,8 @@ el("ask").addEventListener("submit", async (event) => {
   const select = el("channel");
   asking = true;
   select.disabled = true;
-  el("submit-question").disabled = true;
+  closeLocalSuggestions();
+  updateAction();
   el("result").replaceChildren();
   status("ask-status", ai
     ? "Söker i undertexterna och tar fram ett svar …"
@@ -438,7 +600,28 @@ async function showChannelPage(encodedScope) {
     ? "1 importerad video" : `${channel.videos.length} importerade videor`;
   el("channel-back").href = "/?channel=" + encodedScope;
   el("channel-content").hidden = false;
+  el("channel-organization").hidden = false;
   status("channel-status", "");
+
+  const categoryForm = el("category-form");
+  const categoryInput = el("category-input");
+  categoryInput.value = (channel.categories ?? []).join(", ");
+  categoryForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const categories = categoryInput.value;
+    const controls = [...categoryForm.elements];
+    controls.forEach((control) => control.disabled = true);
+    status("category-status", "Sparar …");
+    try {
+      const saved = await api("channel-categories", {channel_id: scope, categories});
+      categoryInput.value = saved.categories.join(", ");
+      status("category-status", "Kategorierna sparades.");
+    } catch (error) {
+      status("category-status", error.message, true);
+    } finally {
+      controls.forEach((control) => control.disabled = false);
+    }
+  });
 
   const videoDetails = el("channel-video-details");
   videoDetails.addEventListener("toggle", () => {

@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import find_spec
 from pathlib import Path
 from threading import Lock
+from unicodedata import normalize
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -89,6 +90,15 @@ def initialize():
             CREATE TABLE IF NOT EXISTS channel_summaries (
                 channel_id TEXT NOT NULL PRIMARY KEY,
                 summary TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS categories (
+                key TEXT NOT NULL PRIMARY KEY,
+                name TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS channel_categories (
+                channel_id TEXT NOT NULL,
+                category_key TEXT NOT NULL REFERENCES categories(key),
+                PRIMARY KEY (channel_id, category_key)
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS search_index USING fts5(
                 text, content='chunks', content_rowid='id', tokenize='unicode61'
@@ -186,6 +196,19 @@ def playlist_videos(playlist):
             yield entry
 
 
+def parse_categories(value):
+    if not isinstance(value, str):
+        raise UserError("Ange kategorier som text, separerade med kommatecken.")
+    categories = {}
+    for item in value.split(","):
+        name = normalize("NFC", " ".join(item.split()))
+        if len(name) > 60:
+            raise UserError("Ett kategorinamn får innehålla högst 60 tecken.")
+        if name:
+            categories.setdefault(normalize("NFC", name.casefold()), name)
+    return categories
+
+
 def list_channel(data):
     url = youtube_url(data.get("url"), channel=True)
     limit = data.get("limit", 20)
@@ -195,6 +218,7 @@ def list_channel(data):
     languages = list(dict.fromkeys(code.strip() for code in languages if code.strip()))
     if not 1 <= len(languages) <= 5 or not all(LANGUAGE.fullmatch(code) for code in languages):
         raise UserError("Ange 1–5 språkkoder, till exempel sv,en.")
+    parse_categories(data.get("categories", ""))
     options = ["--flat-playlist", "--dump-single-json"]
     if limit is None:
         url = url.removesuffix("/videos")
@@ -221,7 +245,7 @@ def youtube_channel_suggestions(query):
     # YouTube's channel filter is also used in yt-dlp's search extractor tests.
     url = "https://www.youtube.com/results?" + urlencode({"search_query": query, "sp": "EgIQAg%3D%3D"})
     output = run_ytdlp(["--flat-playlist", "--playlist-end", "8", "--dump-single-json", "--", url],
-                       18, stage="Hämtning av kanalförslag")
+                       10, stage="Hämtning av kanalförslag")
     channels_by_id = {}
     for entry in json.loads(output).get("entries") or []:
         if not entry or not CHANNEL_ID.fullmatch(entry.get("id") or ""):
@@ -289,7 +313,13 @@ def chunk_cues(cues):
     return chunks
 
 
-def save_video(channel_id, video_id, channel, title, cues, *, replace=False):
+def add_channel_categories(db, scope, categories):
+    db.executemany("INSERT OR IGNORE INTO categories(key, name) VALUES (?, ?)", categories.items())
+    db.executemany("INSERT OR IGNORE INTO channel_categories(channel_id, category_key) VALUES (?, ?)",
+                   ((scope, key) for key in categories))
+
+
+def save_video(channel_id, video_id, channel, title, cues, *, categories=None, replace=False):
     chunks = chunk_cues(cues)
     if not chunks:
         raise UserError("Undertexten innehåller inga läsbara tidsstämplade repliker.")
@@ -298,6 +328,8 @@ def save_video(channel_id, video_id, channel, title, cues, *, replace=False):
             INSERT OR IGNORE INTO videos(channel_id, video_id, channel, title, demo)
             VALUES (?, ?, ?, ?, 0)
         """, (channel_id, video_id, channel, title)).rowcount
+        if categories:
+            add_channel_categories(db, channel_id, categories)
         if not inserted and not replace:
             return {"status": "exists"}
         if not inserted:
@@ -333,9 +365,12 @@ def import_video(data):
         raise UserError("Ogiltigt kanal- eller video-ID.")
     if not 1 <= len(languages) <= 5 or not all(LANGUAGE.fullmatch(code) for code in languages):
         raise UserError("Ogiltiga språkkoder.")
+    categories = parse_categories(data.get("categories", ""))
     with database() as db:
         if db.execute("SELECT 1 FROM videos WHERE channel_id=? AND video_id=?",
                       (channel_id, video_id)).fetchone():
+            if categories:
+                add_channel_categories(db, channel_id, categories)
             return {"status": "exists"}
     url = youtube_url(video_id)
     options = ["--skip-download", "--no-playlist", "--ignore-no-formats-error"]
@@ -364,7 +399,7 @@ def import_video(data):
         if not path.is_file():
             raise UserError("YouTube listade ett undertextspår, men filen kunde inte hämtas.")
         return save_video(channel_id, video_id, data["channel"][:180],
-                          data["title"][:300], json_cues(path))
+                          data["title"][:300], json_cues(path), categories=categories)
 
 
 def manual_import(data):
@@ -381,16 +416,52 @@ def manual_import(data):
         channel_path = urlsplit(channel_url).path
         candidate = channel_path.split("/")[2] if channel_path.startswith("/channel/") else ""
         channel_id = candidate if CHANNEL_ID.fullmatch(candidate) else "local:" + channel_path.casefold()
-    result = save_video(channel_id, video_id, channel, title, caption_cues(data["caption"]), replace=True)
+    categories = parse_categories(data.get("categories", ""))
+    result = save_video(channel_id, video_id, channel, title, caption_cues(data["caption"]),
+                        categories=categories, replace=True)
     return {**result, "channel_id": channel_id}
 
 
 def channels():
     with database() as db:
-        return [dict(row) for row in db.execute("""
+        rows = db.execute("""
             SELECT channel_id AS id, MAX(channel) AS name, COUNT(*) AS videos
             FROM videos GROUP BY channel_id ORDER BY name
+        """).fetchall()
+        by_channel = {}
+        for category in db.execute("""
+            SELECT channel_id, name FROM channel_categories cc JOIN categories c ON c.key=cc.category_key
+            ORDER BY name COLLATE NOCASE
+        """):
+            by_channel.setdefault(category["channel_id"], []).append(category["name"])
+    return [{**dict(row), "categories": by_channel.get(row["id"], [])} for row in rows]
+
+
+def channel_category_names(db, scope):
+    return [row["name"] for row in db.execute("""
+        SELECT name FROM channel_categories cc JOIN categories c ON c.key=cc.category_key
+        WHERE channel_id=? ORDER BY name COLLATE NOCASE
+    """, (scope,))]
+
+
+def category_options():
+    with database() as db:
+        return [row["name"] for row in db.execute("""
+            SELECT DISTINCT c.name FROM categories c JOIN channel_categories cc ON cc.category_key=c.key
+            ORDER BY c.name COLLATE NOCASE
         """)]
+
+
+def update_channel_categories(data):
+    scope = data["channel_id"]
+    categories = parse_categories(data["categories"])
+    with database() as db:
+        if not db.execute("SELECT 1 FROM videos WHERE channel_id=? LIMIT 1", (scope,)).fetchone():
+            raise UserError("Kanalen finns inte.")
+        db.execute("DELETE FROM channel_categories WHERE channel_id=?", (scope,))
+        add_channel_categories(db, scope, categories)
+        names = channel_category_names(db, scope)
+    return {"categories": names}
 
 
 def channel_details(scope):
@@ -400,10 +471,12 @@ def channel_details(scope):
             WHERE channel_id=? ORDER BY title COLLATE NOCASE, video_id
         """, (scope,)).fetchall()
         saved = db.execute("SELECT summary FROM channel_summaries WHERE channel_id=?", (scope,)).fetchone()
+        categories = channel_category_names(db, scope)
     if not videos:
         return None
     return {"name": max(video["channel"] for video in videos),
             "videos": [{"id": video["video_id"], "title": video["title"]} for video in videos],
+            "categories": categories,
             "summary": saved["summary"] if saved else None,
             "ai": bool(os.environ.get("OPENAI_API_KEY"))}
 
@@ -636,6 +709,7 @@ def ask(data):
 
 ROUTES = {"/api/channel": list_channel, "/api/video": import_video,
           "/api/manual": manual_import, "/api/ask": ask,
+          "/api/channel-categories": update_channel_categories,
           "/api/channel-suggestions": suggest_channels, "/api/channel-summary": update_channel_summary}
 
 
@@ -648,8 +722,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
-        self.end_headers()
-        self.wfile.write(payload)
+        try:
+            self.end_headers()
+            self.wfile.write(payload)
+        except ConnectionError:
+            self.close_connection = True
 
     def local_request(self):
         port = self.server.server_port
@@ -671,6 +748,8 @@ class Handler(BaseHTTPRequestHandler):
             answer_model = ANSWER_MODEL if os.environ.get("OPENAI_API_KEY") else None
             self.send({"channels": channels(), "semantic": semantic_search_available(),
                        "ai": bool(answer_model), "answer_model": answer_model})
+        elif path == "/api/categories":
+            self.send(category_options())
         elif path.startswith("/api/channels/"):
             channel = channel_details(unquote(path.removeprefix("/api/channels/")))
             if channel is None:
