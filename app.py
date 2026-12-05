@@ -33,6 +33,7 @@ CHANNEL_ID = re.compile(r"UC[A-Za-z0-9_-]{22}")
 CHANNEL_HANDLE = re.compile(r"@[\w.-]+")
 LANGUAGE = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,34}")
 STAMP = re.compile(r"(?:(\d{1,}):)?(\d{2}):(\d{2})[.,](\d{3})")
+VIDEO_OPTIONS = ["--skip-download", "--no-playlist", "--ignore-no-formats-error"]
 EMBED_MODEL = "Qwen/Qwen3-VL-Embedding-2B"
 EMBED_REVISION = "9f2f7e710d6d81056aa5c0a4f04764fec6bb7bda"
 EMBED_CACHE_KEY = f"{EMBED_MODEL}@{EMBED_REVISION}"
@@ -246,6 +247,18 @@ def import_options(data):
     return settings
 
 
+def cached_publication_dates(video_ids):
+    dates = {}
+    with database() as db:
+        for offset in range(0, len(video_ids), 500):
+            batch = video_ids[offset:offset + 500]
+            placeholders = ",".join("?" for _ in batch)
+            rows = db.execute(f"SELECT video_id, published_date FROM video_publication_dates "
+                              f"WHERE video_id IN ({placeholders})", batch)
+            dates.update((row["video_id"], row["published_date"]) for row in rows)
+    return dates
+
+
 def list_channel(data):
     url = youtube_url(data.get("url"), channel=True)
     limit = data.get("limit", 20)
@@ -269,9 +282,12 @@ def list_channel(data):
     if not CHANNEL_ID.fullmatch(channel_id):
         raise UserError("Kunde inte identifiera kanalens ID.")
     channel = playlist.get("channel") or playlist.get("uploader") or playlist.get("title") or channel_id
-    return {"channel_id": channel_id, "channel": channel, **settings,
-            "videos": [{"video_id": video_id, "title": video.get("title") or video_id}
-                       for video_id, video in videos.items()]}
+    catalog = {"channel_id": channel_id, "channel": channel, **settings,
+               "videos": [{"video_id": video_id, "title": video.get("title") or video_id}
+                          for video_id, video in videos.items()]}
+    if full_catalog:
+        catalog["publication_dates"] = cached_publication_dates(list(videos))
+    return catalog
 
 
 @lru_cache(maxsize=64)
@@ -406,6 +422,32 @@ def publication_date(info):
     return None
 
 
+def read_video_info(video_id, *, stage):
+    options = VIDEO_OPTIONS + ["--extractor-args", "youtube:skip=translated_subs", "--dump-single-json"]
+    return json.loads(run_ytdlp(options + ["--", youtube_url(video_id)], 90, stage=stage))
+
+
+def save_publication_date(video_id, published):
+    with database() as db:
+        db.execute("""
+            INSERT INTO video_publication_dates(video_id, published_date) VALUES (?, ?)
+            ON CONFLICT(video_id) DO UPDATE SET published_date=excluded.published_date
+        """, (video_id, published))
+
+
+def video_publication_date(data):
+    video_id = data.get("video_id")
+    if not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id):
+        raise UserError("Ogiltigt video-ID.")
+    published = cached_publication_dates([video_id]).get(video_id)
+    if published is None:
+        info = read_video_info(video_id, stage="Kontroll av publiceringsdatum")
+        published = publication_date(info)
+        if published is not None:
+            save_publication_date(video_id, published)
+    return {"published_date": published}
+
+
 def import_video(data):
     channel_id = data["channel_id"]
     video_id = data["video_id"]
@@ -430,18 +472,10 @@ def import_video(data):
             if categories:
                 add_channel_categories(db, channel_id, categories)
             return {"status": "exists"}
-    url = youtube_url(video_id)
-    options = ["--skip-download", "--no-playlist", "--ignore-no-formats-error"]
-    info = json.loads(run_ytdlp(options + ["--extractor-args", "youtube:skip=translated_subs",
-                                          "--dump-single-json", "--", url], 90,
-                               stage="Sökning efter undertextspår"))
+    info = read_video_info(video_id, stage="Sökning efter undertextspår")
     published = publication_date(info)
     if published is not None and published != known_date:
-        with database() as db:
-            db.execute("""
-                INSERT INTO video_publication_dates(video_id, published_date) VALUES (?, ?)
-                ON CONFLICT(video_id) DO UPDATE SET published_date=excluded.published_date
-            """, (video_id, published))
+        save_publication_date(video_id, published)
     if period is not None:
         published = published or known_date
         if published is None:
@@ -467,9 +501,9 @@ def import_video(data):
         prefix = Path(folder) / "caption"
         info_path = Path(folder) / "video.info.json"
         info_path.write_text(json.dumps(info), encoding="utf-8")
-        run_ytdlp(options + ["--abort-on-error", flag, "--sub-langs", re.escape(code),
-                             "--sub-format", "json3", "--sleep-subtitles", "5", "-o", str(prefix),
-                             "--load-info-json", str(info_path)], 100,
+        run_ytdlp(VIDEO_OPTIONS + ["--abort-on-error", flag, "--sub-langs", re.escape(code),
+                                   "--sub-format", "json3", "--sleep-subtitles", "5", "-o", str(prefix),
+                                   "--load-info-json", str(info_path)], 100,
                   stage=f"Hämtning av undertext ({code})")
         path = Path(f"{prefix}.{code}.json3")
         if not path.is_file():
@@ -870,6 +904,7 @@ def ask(data):
 
 ROUTES = {"/api/channel": list_channel, "/api/video": import_video,
           "/api/manual": manual_import, "/api/ask": ask,
+          "/api/video-publication-date": video_publication_date,
           "/api/import-options": import_options,
           "/api/channel-updates": channel_updates,
           "/api/channel-categories": update_channel_categories,

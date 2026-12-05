@@ -119,6 +119,9 @@ a:hover { text-decoration-thickness:2px; }
         <label>Till och med<input id="import-date-to" name="date_to" type="date" required disabled></label>
       </div>
       <p id="import-video-count" class="status" role="status"></p>
+      <div id="retry-video-count" class="actions" hidden>
+        <button type="button" class="secondary">Räkna igen</button>
+      </div>
       <label>Undertextspråk<input name="languages" value="sv,en" maxlength="160" required></label>
       <div class="channel-picker category-picker">
         <label>Kategorier (valfritt)<input name="categories" placeholder="Till exempel AI, Teknik"
@@ -126,7 +129,7 @@ a:hover { text-decoration-thickness:2px; }
           aria-controls="import-category-suggestions"></label>
         <ul id="import-category-suggestions" class="channel-suggestions" role="listbox" aria-label="Befintliga kategorier" hidden></ul>
       </div>
-      <div class="actions"><button>Importera kanal</button></div>
+      <div class="actions"><button id="submit-import">Importera kanal</button></div>
     </form>
     <p id="import-status" class="status" role="status"></p>
     <details id="import-errors" hidden>
@@ -569,57 +572,130 @@ el("advanced-channels").addEventListener("change", (event) => {
 });
 
 const importAll = el("import-all");
+const importRange = el("import-range");
+const dateFrom = el("import-date-from");
+const dateTo = el("import-date-to");
 const videoNumber = new Intl.NumberFormat("sv-SE");
 let fullCatalog;
+let dateSelection;
 let countVersion = 0;
 
 function fullChannelCatalog(url) {
-  if (fullCatalog?.url === url) return fullCatalog.promise;
+  if (fullCatalog?.url === url) return fullCatalog;
   const entry = {url, promise: api("channel", {url, limit: null})};
   fullCatalog = entry;
   entry.promise.catch(() => {
     if (fullCatalog === entry) fullCatalog = undefined;
   });
-  return entry.promise;
+  return entry;
+}
+function updateImportButton() {
+  el("submit-import").disabled = importing || (importRange.checked && !dateSelection);
 }
 function clearVideoCount() {
   countVersion++;
+  dateSelection = undefined;
+  updateImportButton();
+  el("retry-video-count").hidden = true;
   status("import-video-count", "");
+}
+function datedCatalogIsCurrent(entry) {
+  return entry === fullCatalog && importRange.checked && importUrl.value.trim() === entry.url;
+}
+function loadPublicationDates(entry, channel) {
+  if (entry.dateLookup) return entry.dateLookup;
+  const dates = channel.publication_dates;
+  const missing = channel.videos.filter(({video_id}) => !Object.hasOwn(dates, video_id));
+  const total = channel.videos.length;
+  entry.dateLookup = (async () => {
+    for (const [index, {video_id}] of missing.entries()) {
+      if (!datedCatalogIsCurrent(entry)) return;
+      if (dateFrom.value.length === 10 && dateTo.value.length === 10 && dateFrom.value <= dateTo.value) {
+        const checked = total - missing.length + index;
+        status("import-video-count", `Kontrollerar publiceringsdatum · ${videoNumber.format(checked)} av ${videoNumber.format(total)} videor`);
+      }
+      try {
+        const {published_date} = await api("video-publication-date", {video_id});
+        dates[video_id] = published_date;
+      } catch (error) {
+        if (error.status !== 400) throw error;
+        dates[video_id] = null;
+      }
+    }
+  })().finally(() => { entry.dateLookup = undefined; });
+  return entry.dateLookup;
 }
 async function showVideoCount() {
   clearVideoCount();
   const url = importUrl.value.trim();
-  if (!importAll.checked || !url) return;
+  const dateRange = importRange.checked;
+  if (!(importAll.checked || dateRange) || !url) return;
+  const start = dateFrom.value;
+  const end = dateTo.value;
+  if (dateRange && (!start || !end)) return;
+  if (dateRange && (start.length !== 10 || end.length !== 10)) {
+    status("import-video-count", "Ange ett giltigt startdatum och slutdatum.", true);
+    return;
+  }
+  if (dateRange && start > end) {
+    status("import-video-count", "Startdatumet måste vara samma som eller tidigare än slutdatumet.", true);
+    return;
+  }
   const requested = countVersion;
   status("import-video-count", "Räknar kanalens videor …");
   try {
-    const channel = await fullChannelCatalog(url);
+    const entry = fullChannelCatalog(url);
+    const channel = await entry.promise;
     if (requested !== countVersion) return;
+    let videos = channel.videos;
+    let unknownDates = 0;
+    if (dateRange) {
+      await loadPublicationDates(entry, channel);
+      if (requested !== countVersion) return;
+      const dates = channel.publication_dates;
+      unknownDates = channel.videos.filter(({video_id}) => !dates[video_id]).length;
+      videos = channel.videos.filter(({video_id}) => {
+        const published = dates[video_id];
+        return published && start <= published && published <= end;
+      });
+    }
     const imported = new Set(await api("imported-videos/" + encodeURIComponent(channel.channel_id)));
     if (requested !== countVersion) return;
-    const total = channel.videos.length;
-    const done = channel.videos.filter((video) => imported.has(video.video_id)).length;
-    const label = total === 1 ? "offentlig video" : "offentliga videor";
-    status("import-video-count", `${videoNumber.format(total)} ${label} på kanalen · `
-      + `Redan importerade ${videoNumber.format(done)} · Återstår ${videoNumber.format(total - done)}`);
+    const total = videos.length;
+    const done = videos.filter(({video_id}) => imported.has(video_id)).length;
+    const label = dateRange ? (total === 1 ? "video i intervallet" : "videor i intervallet")
+      : (total === 1 ? "offentlig video på kanalen" : "offentliga videor på kanalen");
+    const unknownLabel = unknownDates === 1 ? "video" : "videor";
+    const note = unknownDates ? `. Publiceringsdatum saknas för ${videoNumber.format(unknownDates)} ${unknownLabel}.` : "";
+    status("import-video-count", `${videoNumber.format(total)} ${label} · `
+      + `Redan importerade ${videoNumber.format(done)} · Återstår ${videoNumber.format(total - done)}${note}`);
+    if (dateRange) {
+      dateSelection = {...channel, videos};
+      updateImportButton();
+    }
+    el("retry-video-count").hidden = !unknownDates;
   } catch (error) {
-    if (requested === countVersion) status("import-video-count", error.message, true);
+    if (requested !== countVersion) return;
+    status("import-video-count", error.message, true);
+    el("retry-video-count").hidden = !dateRange;
   }
 }
 async function channelForImport(data) {
   if (data.limit !== null) return api("channel", data);
+  const selection = dateSelection;
   const settings = await api("import-options", data);
-  const channel = await fullChannelCatalog(data.url.trim());
+  const channel = settings.date_from ? selection : await fullChannelCatalog(data.url.trim()).promise;
   return {...channel, ...settings};
 }
 function updateImportSelection() {
   const recent = el("import-recent").checked;
-  const dateRange = el("import-range").checked;
+  const dateRange = importRange.checked;
   el("import-limit-field").hidden = !recent;
   el("import-limit").disabled = !recent;
   el("import-date-fields").hidden = !dateRange;
-  el("import-date-from").disabled = !dateRange;
-  el("import-date-to").disabled = !dateRange;
+  dateFrom.disabled = !dateRange;
+  dateTo.disabled = !dateRange;
+  updateImportButton();
 }
 function lockImports(active) {
   importing = active;
@@ -709,8 +785,9 @@ async function importVideos(channel, statusId, categories = "") {
   }
   return result;
 }
-function importMessage(result, videoCount) {
-  if (!videoCount) return "Kanalens videolista var tom.";
+function importMessage(result, videoCount, dateRange = false) {
+  if (!videoCount) return dateRange ? "Inga videor med känt publiceringsdatum matchade datumintervallet."
+    : "Kanalens videolista var tom.";
   let message = `Nya: ${result.added}. Redan importerade: ${result.skipped}. Saknar undertext på språken: ${result.missing}.`;
   if (result.outsideRange + result.unknownDate === videoCount) {
     message = "Inga videor med känt publiceringsdatum matchade datumintervallet.";
@@ -756,6 +833,19 @@ el("import-modes").addEventListener("change", () => {
   updateImportSelection();
   showVideoCount();
 });
+for (const dateInput of [dateFrom, dateTo]) {
+  dateInput.addEventListener("input", clearVideoCount);
+  dateInput.addEventListener("change", showVideoCount);
+}
+el("retry-video-count").addEventListener("click", async () => {
+  if (fullCatalog?.url === importUrl.value.trim()) {
+    const channel = await fullCatalog.promise;
+    for (const [id, published] of Object.entries(channel.publication_dates)) {
+      if (published === null) delete channel.publication_dates[id];
+    }
+  }
+  showVideoCount();
+});
 importUrl.addEventListener("input", (event) => {
   clearVideoCount();
   if (event.inputType === "insertFromPaste") showVideoCount();
@@ -765,7 +855,7 @@ updateImportSelection();
 showVideoCount();
 el("import").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (importing) return;
+  if (importing || (importRange.checked && !dateSelection)) return;
   const data = Object.fromEntries(new FormData(event.currentTarget));
   data.limit = data.import_mode === "recent" ? Number(data.limit) : null;
   delete data.import_mode;
@@ -795,12 +885,13 @@ el("import").addEventListener("submit", async (event) => {
       }
       el("import-errors").hidden = false;
     }
-    status("import-status", importMessage(result, channel.videos.length), Boolean(result.rateLimit || result.errors.length));
+    status("import-status", importMessage(result, channel.videos.length, Boolean(channel.date_from)),
+      Boolean(result.rateLimit || result.errors.length));
   } catch (error) {
     status("import-status", error.message, true);
   } finally {
     lockImports(false);
-    if (channel && importAll.checked) showVideoCount();
+    if (channel && (importAll.checked || importRange.checked)) showVideoCount();
     const scope = el("channel").value;
     if (result?.rateLimit && channel.channel_id === scope) {
       channelUpdate = {scope, message: "Importen pausades. Vänta innan du kontrollerar igen."};

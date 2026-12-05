@@ -30,7 +30,7 @@ Under kanalväljaren visar appen hur många offentliga uppladdningar som är nya
 
 Importen väljer ett spår per video enligt din språkordning. Den använder manuella undertexter och automatiska undertexter på originalspråket. Videor utan ett sådant spår på de angivna språken hoppas över. En ny import hoppar över videor som redan finns.
 
-För **Datumintervall** anger du **Från och med** och **Till och med**. Båda dagarna ingår, och videons publiceringsdatum räknas i UTC. Appen hämtar undertexter först efter datumkontrollen och sparar kontrollerade datum för kommande importer. Första kontrollen kan ta tid på stora kanaler.
+För **Datumintervall** anger du **Från och med** och **Till och med**. Båda dagarna ingår, och videons publiceringsdatum räknas i UTC. Innan du kan starta importen visas hur många videor som finns i intervallet, hur många som redan är importerade och hur många som återstår. Videor vars publiceringsdatum inte kan fastställas redovisas separat. Appen sparar kända datum så att nya intervall kan räknas snabbare. Första kontrollen kan ta tid på stora kanaler.
 
 Vid HTTP 429 pausar appen importen. Det som redan har importerats finns kvar. Vänta innan du försöker igen och börja gärna med en video. För en engelskspråkig kanal kan du ange `en`.
 
