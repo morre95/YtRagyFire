@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kanalsök</title>
+<style>
+:root { color-scheme: light; --paper:#f5f2e9; --ink:#192920; --muted:#49574d; --line:#d5d9c9; --green:#245543; --lime:#e0efad; }
+* { box-sizing:border-box; }
+body { margin:0; color:var(--ink); background:var(--paper); font:16px/1.5 system-ui,sans-serif; }
+header { display:flex; justify-content:space-between; align-items:center; gap:1rem; padding:1.05rem max(5vw,1.25rem); background:#172e24; color:#f9f8ef; }
+.brand { display:flex; align-items:center; gap:.65rem; font-weight:770; letter-spacing:-.02em; }
+.play { display:grid; place-items:center; background:var(--lime); color:#172e24; border-radius:.45rem; width:2rem; height:2rem; font-size:.8rem; }
+#mode { color:#e7ecd8; text-align:right; font-size:.83rem; }
+main { width:min(1090px,90vw); margin:0 auto 4rem; }
+.intro { padding:clamp(2rem,7vw,5.25rem) 0 2rem; }
+h1,h2,p { margin:0; }
+h1,h2 { font-family:Georgia,serif; font-weight:500; line-height:1.07; }
+h1 { font-size:clamp(2.7rem,6.6vw,5rem); letter-spacing:-.062em; }
+h2 { font-size:2rem; letter-spacing:-.04em; }
+.intro p { margin-top:.85rem; font-size:1.08rem; color:var(--muted); }
+.layout { display:grid; grid-template-columns:minmax(0, .85fr) minmax(0, 1.38fr); gap:1.25rem; align-items:start; }
+.panel { padding:clamp(1.1rem,3vw,2rem); background:#fffef9; border:1px solid var(--line); border-radius:1rem; }
+.questions { background:#edf2df; border-color:#cdd8bc; min-height:22rem; }
+form { display:grid; gap:.85rem; margin-top:1.25rem; }
+label { display:grid; gap:.35rem; font-size:.9rem; font-weight:650; }
+.settings { display:grid; grid-template-columns:1fr 1fr; gap:.75rem; }
+input,select,textarea,button { font:inherit; }
+input,select,textarea { width:100%; min-width:0; color:var(--ink); background:#fffef9; border:1px solid #9fa998; border-radius:.45rem; padding:.63rem .72rem; }
+textarea { min-height:5.8rem; resize:vertical; }
+button { border:1px solid transparent; border-radius:.47rem; background:var(--green); color:#fff; font-weight:680; padding:.64rem .88rem; cursor:pointer; }
+button:disabled { opacity:.62; cursor:default; }
+button.secondary { color:var(--green); background:transparent; border-color:#a1ae96; }
+.actions { display:flex; flex-wrap:wrap; gap:.6rem; }
+button:not(:disabled):hover { filter:brightness(.91); }
+:focus-visible { outline:3px solid #618434; outline-offset:3px; }
+summary { color:var(--green); cursor:pointer; font-weight:650; }
+details { margin-top:1.15rem; padding-top:.95rem; border-top:1px solid var(--line); }
+.status { margin-top:.65rem; color:var(--muted); font-size:.92rem; }
+.status:empty,#result:empty { display:none; }
+.error { color:#8b2e25; }
+#result { margin-top:1.5rem; border-top:1px solid #cdd8bc; padding-top:1.15rem; }
+.answer { white-space:pre-wrap; overflow-wrap:anywhere; }
+.sources { padding:0; list-style:none; display:grid; gap:.6rem; margin:.9rem 0 0; }
+.sources li { background:#fffef9; padding:.72rem .9rem; border-radius:.5rem; border:1px solid #d5ddc8; overflow-wrap:anywhere; }
+.sources p { margin-top:.35rem; color:var(--muted); font-size:.92rem; }
+a { color:#185440; }
+a:hover { text-decoration-thickness:2px; }
+@media (max-width:740px) { .layout { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<header><div class="brand"><span class="play" aria-hidden="true">▶</span> Kanalsök</div><div id="mode"></div></header>
+<main>
+<section class="intro">
+  <h1>Fråga en YouTube-kanal</h1>
+  <p>Sök i videornas undertexter och hoppa direkt till källan.</p>
+</section>
+<div class="layout">
+  <section class="panel" aria-labelledby="import-title">
+    <h2 id="import-title">Importera videor</h2>
+    <form id="import">
+      <label>Kanalens länk eller @namn<input name="url" required maxlength="400" placeholder="youtube.com/@kanalnamn"></label>
+      <div class="settings">
+        <label>Senaste videor<input name="limit" type="number" value="3" required min="1" max="100"></label>
+        <label>Undertextspråk<input name="languages" value="sv,en" maxlength="160" required></label>
+      </div>
+      <div class="actions"><button>Importera kanal</button><button type="button" class="secondary" id="demo">Prova demo</button></div>
+    </form>
+    <p id="import-status" class="status" role="status"></p>
+    <details id="import-errors" hidden>
+      <summary>Importfel per video</summary>
+      <ul class="sources" id="import-error-list"></ul>
+    </details>
+    <details>
+      <summary>Lägg till en undertextfil</summary>
+      <form id="manual">
+        <label>Kanalens namn eller kanal-ID<input name="channel" required maxlength="180"></label>
+        <label>Videons länk eller ID<input name="url" required maxlength="400"></label>
+        <label>Videotitel<input name="title" required maxlength="300"></label>
+        <label>Undertextfil<input name="file" type="file" accept=".srt,.vtt" required></label>
+        <div><button>Spara undertext</button></div>
+      </form>
+      <p id="manual-status" class="status" role="status"></p>
+    </details>
+  </section>
+  <section class="panel questions" aria-labelledby="ask-title">
+    <h2 id="ask-title">Ställ en fråga</h2>
+    <form id="ask">
+      <label>Kanal<select name="channel_id" id="channel" required></select></label>
+      <label>Din fråga<textarea name="question" id="question" maxlength="1200" required placeholder="Vad säger kanalen om …?"></textarea></label>
+      <div><button id="submit-question" disabled>Sök i kanalen</button></div>
+    </form>
+    <p id="ask-status" class="status" role="status"></p>
+    <div id="result" aria-live="polite"></div>
+  </section>
+</div>
+</main>
+<script>
+const el = (id) => document.getElementById(id);
+let ai = false;
+let asking = false;
+function status(id, message, error = false) {
+  el(id).textContent = message;
+  el(id).classList.toggle("error", error);
+}
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)
+  };
+  const response = await fetch("/api/" + path, options);
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.error), {status: response.status});
+  return data;
+}
+function updateAction() {
+  const channel = el("channel").value;
+  const canAnswer = ai && channel && channel !== "demo";
+  el("mode").textContent = canAnswer ? "AI-svar och källor" : "Sökning i undertexter";
+  el("submit-question").textContent = canAnswer ? "Fråga kanalen" : "Sök i kanalen";
+  el("submit-question").disabled = asking || !channel;
+}
+async function refresh(preferred = el("channel").value) {
+  const state = await api("status");
+  ai = state.ai;
+  const choices = state.channels.map((channel) =>
+    new Option(channel.name + " (" + channel.videos + " videor)", channel.id));
+  el("channel").replaceChildren(...(choices.length ? choices : [new Option("Importera en kanal eller prova demon", "")]));
+  if (state.channels.some((channel) => channel.id === preferred)) el("channel").value = preferred;
+  updateAction();
+}
+function clearAnswer() {
+  el("result").replaceChildren();
+  status("ask-status", "");
+}
+el("channel").addEventListener("change", () => {
+  clearAnswer();
+  updateAction();
+});
+el("import").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(event.currentTarget));
+  data.limit = Number(data.limit);
+  const buttons = [...event.currentTarget.querySelectorAll("button")];
+  buttons.forEach((button) => button.disabled = true);
+  status("import-status", "Hämtar kanalens videolista …");
+  el("import-errors").hidden = true;
+  el("import-errors").open = false;
+  el("import-error-list").replaceChildren();
+  let skipped = 0, missing = 0, added = 0;
+  const errors = [];
+  let rateLimit = null;
+  try {
+    const channel = await api("channel", data);
+    for (const [index, video] of channel.videos.entries()) {
+      status("import-status", `Video ${index + 1} av ${channel.videos.length} · ${video.title}`);
+      try {
+        const outcome = await api("video", {...video, channel:channel.channel,
+          channel_id:channel.channel_id, languages:channel.languages});
+        if (outcome.status === "added") added++;
+        if (outcome.status === "exists") skipped++;
+        if (outcome.status === "missing") missing++;
+      } catch (error) {
+        if (error.status === 429) {
+          rateLimit = {title:video.title, message:error.message};
+          break;
+        }
+        errors.push({title:video.title, message:error.message});
+      }
+    }
+    const originalScope = el("channel").value;
+    await refresh(channel.channel_id);
+    if (originalScope !== el("channel").value) clearAnswer();
+    let message = `Nya: ${added}. Redan importerade: ${skipped}. Saknar undertext på språken: ${missing}.`;
+    if (!channel.videos.length) message = "Kanalens videolista var tom.";
+    if (errors.length) {
+      message += ` Fel: ${errors.length}. ${errors[0].message}`;
+      for (const error of errors) {
+        const row = document.createElement("li");
+        const title = document.createElement("strong");
+        const detail = document.createElement("p");
+        title.textContent = error.title;
+        detail.textContent = error.message;
+        row.append(title, detail);
+        el("import-error-list").append(row);
+      }
+      el("import-errors").hidden = false;
+    }
+    if (rateLimit) message = `Importen pausades vid ”${rateLimit.title}”. ${rateLimit.message} ${message}`;
+    status("import-status", message, Boolean(rateLimit || errors.length));
+  } catch (error) {
+    status("import-status", error.message, true);
+  } finally {
+    buttons.forEach((button) => button.disabled = false);
+  }
+});
+el("manual").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector("button");
+  const {file, ...fields} = Object.fromEntries(new FormData(form));
+  button.disabled = true;
+  try {
+    if (!/\.(srt|vtt)$/i.test(file.name) || file.size > 2_000_000) {
+      throw new Error("Välj en SRT- eller VTT-fil på högst 2 MB.");
+    }
+    const imported = await api("manual", {...fields, caption:await file.text()});
+    await refresh(imported.channel_id);
+    clearAnswer();
+    form.reset();
+    status("manual-status", "Undertexten har sparats.");
+  } catch (error) {
+    status("manual-status", error.message, true);
+  } finally {
+    button.disabled = false;
+  }
+});
+el("demo").addEventListener("click", async () => {
+  el("demo").disabled = true;
+  try {
+    await api("demo", {});
+    await refresh("demo");
+    clearAnswer();
+    status("import-status", "Exempelkanalen innehåller två fiktiva videor.");
+    el("question").value = "Hur många liter jord behöver en balkongtomat?";
+    el("question").focus();
+  } catch (error) {
+    status("import-status", error.message, true);
+  } finally {
+    el("demo").disabled = false;
+  }
+});
+function timestamp(seconds) {
+  const whole = Math.floor(seconds);
+  const minutes = Math.floor(whole / 60);
+  if (minutes < 60) return minutes + ":" + String(whole % 60).padStart(2, "0");
+  return Math.floor(minutes / 60) + ":" + String(minutes % 60).padStart(2, "0") + ":" + String(whole % 60).padStart(2, "0");
+}
+function render(result) {
+  const body = document.createElement("p");
+  body.className = "answer";
+  const answer = result.answer || "Textutdrag som matchar din fråga.";
+  for (const part of answer.split(/(\[\d+\])/)) {
+    const source = result.sources.find((source) => part === "[" + source.number + "]");
+    if (!source) {
+      body.append(part);
+      continue;
+    }
+    const link = document.createElement("a");
+    link.href = "#source-" + source.number;
+    link.textContent = part;
+    body.append(link);
+  }
+  el("result").replaceChildren(body);
+  if (!result.sources.length) return;
+  const list = document.createElement("ol");
+  list.className = "sources";
+  for (const source of result.sources) {
+    const row = document.createElement("li");
+    row.id = "source-" + source.number;
+    const label = document.createElement(source.url ? "a" : "strong");
+    label.textContent = `[${source.number}] ${source.title} · ${timestamp(source.start)}`;
+    if (source.url) {
+      label.href = source.url;
+      label.target = "_blank";
+      label.rel = "noopener noreferrer";
+    }
+    const excerpt = document.createElement("p");
+    excerpt.textContent = source.text;
+    row.append(label, excerpt);
+    list.append(row);
+  }
+  el("result").append(list);
+}
+el("ask").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(event.currentTarget));
+  const select = el("channel");
+  asking = true;
+  select.disabled = true;
+  el("submit-question").disabled = true;
+  el("result").replaceChildren();
+  status("ask-status", ai && data.channel_id !== "demo"
+    ? "Söker i undertexterna och tar fram ett svar …" : "Söker i undertexterna …");
+  try {
+    const result = await api("ask", data);
+    if (select.value === data.channel_id) {
+      status("ask-status", "");
+      render(result);
+    }
+  } catch (error) {
+    if (select.value === data.channel_id) status("ask-status", error.message, true);
+  } finally {
+    asking = false;
+    select.disabled = false;
+    updateAction();
+  }
+});
+refresh().catch((error) => status("ask-status", error.message, true));
+</script>
+</body>
+</html>
